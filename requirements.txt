@@ -1,0 +1,17 @@
+# MiSKWA Project Dependencies
+
+# HTTP 客户端
+requests>=2.31.0
+
+# OpenAI SDK（用于调用本地 Qwen 模型）
+openai>=1.12.0
+
+# YAML 解析
+pyyaml>=6.0.1
+
+# Python 标准库
+# - argparse: 命令行参数解析
+# - pathlib: 路径操作
+# - json: JSON 序列化
+# - typing: 类型注解
+# - dataclasses: 数据类
