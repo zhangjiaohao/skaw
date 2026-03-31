@@ -46,17 +46,17 @@ def run_predefined_tests(router):
         {
             "name": "标准类别检测",
             "instruction": "统计图片中的船只数量",
-            "expected_tools": ["rf_detr_detect"]
+            "expected_tools": ["detect_closed_set"]
         },
         {
             "name": "联动规划（定位+分割）",
             "instruction": "把船只尾迹找出来并高亮",
-            "expected_tools": ["molmo2_locator_locate_feature", "sam3_segmenter_segment_by_point"]
+            "expected_tools": ["locate_feature", "segment_by_point"]
         },
         {
             "name": "检测+分割联动",
             "instruction": "检测所有的飞机并分割出来",
-            "expected_tools": ["rf_detr_detect", "sam3_segmenter_segment_by_box"]
+            "expected_tools": ["detect_closed_set", "segment_by_box"]
         },
         {
             "name": "全局场景理解",
@@ -66,14 +66,48 @@ def run_predefined_tests(router):
         {
             "name": "长尾特征定位",
             "instruction": "找出被炸毁的仓库的一角",
-            "expected_tools": ["molmo2_locator_locate_feature"]
+            "expected_tools": ["locate_feature"]
         },
         {
             "name": "开放世界检测",
             "instruction": "找出所有的船只尾迹",
-            "expected_tools": ["sam3_open_world_detect"]
+            "expected_tools": ["open_world_detect"]
+        },
+        {
+            "name": "检测+分割联动",
+            "instruction": "分割图中正在运动的船只",
+            "expected_tools": ["detect_closed_set", "segment_by_box"]
+        },
+        {
+            "name": "检测",
+            "instruction": "检测图中的机场和跑道",
+            "expected_tools": ["detect_closed_set", "segment_by_box"]
+        },
+        {
+            "name": "联动规划（定位+分割）",
+            "instruction": "图中哪些船只是运动状态？请高亮显示",
+            "expected_tools": ["locate_feature", "segment_by_point"]
+        },
+        {
+            "name": "全局场景理解",
+            "instruction": "用自然语言描述图像的整体场景信息",
+            "expected_tools": ["image_understanding"]
+        },
+        {
+            "name": "检测",
+            "instruction": "找出停靠在岸边静止的船只",
+            "expected_tools": ["detect_closed_set"]
         }
     ]
+    # "描述图中运动船只的位置",
+    # "图中哪些船只是运动状态？请高亮显示",
+    # "请描述图像中具有威胁的船只有哪些",
+    # "分割图中正在运动的船只",
+    # "检测可疑的船只并分割",
+    # "检测图中的机场和跑道",
+    # "找出停靠在岸边静止的船只",
+    # "用自然语言描述图像的整体场景信息",
+    # "检测图中运动的船只并输出各自的经纬度坐标"
 
     print("\n" + "="*60)
     print(f"开始运行 {len(test_cases)} 个预定义测试用例")

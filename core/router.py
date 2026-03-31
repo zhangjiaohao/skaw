@@ -102,15 +102,18 @@ class MiSKWARouter:
   → 先用 rf_detr 检测飞机，再用 sam3_segmenter 的框提示工具进行分割
 
 【输出要求】
-1. 仅输出 tool_calls，不要添加任何额外的解释性文字
+1. 仅输出 tool_calls，不要添加任何额外的解释性文字，以数组形式显示，若为多个值以逗号分隔
 2. 每个工具调用必须包含完整的参数
 3. 工具调用顺序必须符合逻辑依赖关系
-4. 如果后续工具需要前置工具的输出，使用引用格式（如 "from:step_1_output"）
+4. 如果后续工具需要前置工具的输出，tool_calls是按照顺序的多个工具名称
 
 【重要提示】
 当前为 Phase 1 纯文本验证阶段，你只需要规划工具调用序列，不需要考虑实际的图像处理。
 """
+# 4. 如果后续工具需要前置工具的输出，tool_calls是按照顺序的多个工具名称
 
+# 1. 仅输出 tool_calls，不要添加任何额外的解释性文字，以数组形式显示，若为多个值以逗号分隔
+# 4. 如果后续工具需要前置工具的输出，使用引用格式（如 "from:step_1_output"）
         return system_prompt
 
     def route(self, user_instruction: str, verbose: bool = True) -> List[Dict[str, Any]]:
@@ -148,10 +151,11 @@ class MiSKWARouter:
                 top_p=self.config.top_p,
                 max_tokens=self.config.max_tokens
             )
-
+            print(response.choices)
             # 提取工具调用
             tool_calls = response.choices[0].message.tool_calls
-
+            print(tool_calls)
+            
             if verbose:
                 self._print_routing_result(tool_calls)
 
@@ -171,7 +175,7 @@ class MiSKWARouter:
         """
         print("【Router 规划的 Tool Calls】")
         print("-"*60)
-
+        print(tool_calls)
         if not tool_calls:
             print("（无工具调用）")
         else:
@@ -231,7 +235,17 @@ def main():
         "检测所有的飞机并分割出来",
         "描述这张图的场景",
         "找出被炸毁的仓库的一角",
-        "分割这片区域的植被"
+        "分割这片区域的植被",
+        
+        "描述图中运动船只的位置",
+        "图中哪些船只是运动状态？请高亮显示",
+        "请描述图像中具有威胁的船只有哪些",
+        "分割图中正在运动的船只",
+        "检测可疑的船只并分割",
+        "检测图中的机场和跑道",
+        "找出停靠在岸边静止的船只",
+        "用自然语言描述图像的整体场景信息",
+        "检测图中运动的船只并输出各自的经纬度坐标"
     ]
 
     print("\n【开始测试】")
