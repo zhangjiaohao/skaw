@@ -10,27 +10,39 @@ MiSKWA（Micro-Agent for Satellite Keyed Wide-Area）是一个专为星载遥感
 
 ---
 
-## 三大创新点
+## 点
 
-### [Innovation 1] 极端轻量化与显存隔离
+### [Innovation 1] 类Go-Run范式的主模型调用
+
+c驱动的llm，运行环境只有原来的10%
+
+### [Innovation 2] 极端轻量化与显存隔离
 
 大图数据位于 `/root/autodl-tmp/data/DOTA/large_imgs`。由于 24GB 显存已被主脑占据 16GB，底层物理模型必须通过生命周期（setup/teardown）交替驻留显存。
 
-### [Innovation 2] 目录化与 Markdown 驱动的 Skill 挂载
 
-严格遵循 Anthropic 官方的包管理逻辑。系统扫描 `.miskwa/skills/` 目录。每个大模型/能力域是一个独立文件夹，以 `SKILL.md` 为入口。
+### [Innovation 3] 目录化与 Markdown 驱动的 Skill 挂载
 
-### [Innovation 3] 类 OpenClaw 任务调度
+严格遵循 Anthropic 官方的包管理逻辑。系统扫描 `miskwa/skills/` 目录。每个大模型/能力域是一个独立文件夹，以 `SKILL.md` 为入口。
+
+### [Innovation 4] “积木”形式的
+
+
+
+### [Innovation 5] 类 OpenClaw 任务调度
 
 大模型仅做意图判断和 DAG（有向无环图）生成，具体的 API 调用通过车道队列（Lane Queue）严格串行执行。
+完整的cli管理能力与用户全部信息的接收能力
 
 ---
+
+
 
 ## 项目结构
 
 ```
 skwa_code/
-├── .miskwa/
+├── miskwa/
 │   └── skills/
 │       ├── qwen_vqa/SKILL.md           # Router 自身 VQA 能力
 │       ├── rf_detr/SKILL.md            # 轻量检测模型
