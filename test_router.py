@@ -126,7 +126,18 @@ def run_predefined_tests(router):
             tool_calls = router.route(test_case['instruction'], verbose=True)
 
             # 提取实际使用的工具
-            actual_tools = [tc.function.name for tc in tool_calls] if tool_calls else []
+            # tool_calls 可能是字典列表或 OpenAI ChatCompletionMessageToolCall 对象列表
+            if tool_calls:
+                actual_tools = []
+                for tc in tool_calls:
+                    if hasattr(tc, 'function'):
+                        # OpenAI ChatCompletionMessageToolCall 对象
+                        actual_tools.append(tc.function.name)
+                    elif isinstance(tc, dict):
+                        # 字典格式
+                        actual_tools.append(tc.get("function", {}).get("name"))
+            else:
+                actual_tools = []
 
             # 简单验证
             if set(actual_tools) == set(test_case['expected_tools']):

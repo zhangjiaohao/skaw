@@ -5,9 +5,9 @@ version: 1.0.0
 author: MiSKWA Team
 license: MIT
 dependencies:
-  - python: >=3.8
-  - torch: >=1.9.0
-  - transformers: >=4.20.0
+  python: ">=3.8"
+  torch: ">=1.9.0"
+  transformers: ">=4.20.0"
 tools:
   - name: image_understanding
     description: |
@@ -26,6 +26,27 @@ tools:
           type: string
           description: 可选的上下文信息，帮助理解场景
       required: ["prompt"]
+    keywords:
+      - 描述
+      - 场景
+      - 理解
+      - 整体
+      - describe
+      - explain
+      - understand
+      - analyze
+      - 场景信息
+keywords:
+  - 描述
+  - 场景
+  - 理解
+  - 整体
+  - describe
+  - explain
+  - understand
+  - analyze
+  - VQA
+  - 问答
 ---
 
 # Qwen VQA Skill
@@ -75,4 +96,7 @@ qwen_vqa/
 
 用户指令："这张图中有什么主要的地物类型？"
 路由决策：image_understanding(prompt="这张图中有什么主要的地物类型？")
+
+用户指令："用自然语言描述图像的整体场景信息"
+路由决策：image_understanding(prompt="用自然语言描述图像的整体场景信息")
 ```

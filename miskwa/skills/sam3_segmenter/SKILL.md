@@ -25,6 +25,14 @@ tools:
           default: "both"
           description: 输出格式：mask(二值掩码)、contour(轮廓坐标)、both(两者皆有)
       required: ["point_coordinates"]
+    keywords:
+      - 分割
+      - 高亮
+      - 标出
+      - segment
+      - point
+      - 轮廓
+      - 掩码
 
   - name: segment_by_box
     description: |
@@ -46,6 +54,14 @@ tools:
           default: "both"
           description: 输出格式：mask(二值掩码)、contour(轮廓坐标)、both(两者皆有)
       required: ["box_coordinates"]
+    keywords:
+      - 分割
+      - segment
+      - box
+      - 框
+      - 轮廓
+      - 掩码
+      - 运动船只
 
   - name: open_world_detect
     description: |
@@ -76,6 +92,23 @@ tools:
           default: "boxes"
           description: 输出格式：boxes(仅检测框)、masks(分割掩码)、both(两者皆有)
       required: ["target_description"]
+    keywords:
+      - 尾迹
+      - 开放
+      - 自定义
+      - 炸毁
+      - 异常
+      - open
+      - world
+      - 船只尾迹
+      - 任意类别
+keywords:
+  - 分割
+  - segment
+  - 开放世界
+  - 万物分割
+  - 掩码
+  - 轮廓
 ---
 
 # SAM3 Segmenter Skill

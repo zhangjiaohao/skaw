@@ -30,6 +30,30 @@ tools:
           default: "center"
           description: 输出格式：center(单点)、multiple(多点)、heatmap(热力图坐标)
       required: ["target_description"]
+    keywords:
+      - 定位
+      - 坐标
+      - 尾迹
+      - 炸毁
+      - 一角
+      - 边缘
+      - 交界
+      - 拐点
+      - 中心点
+      - locate
+      - position
+      - coordinate
+      - 运动状态
+      - 高亮
+keywords:
+  - 定位
+  - 坐标
+  - 尾迹
+  - 炸毁
+  - 长尾
+  - 特征定位
+  - locate
+  - position
 ---
 
 # Molmo2 Locator Skill

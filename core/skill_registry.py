@@ -134,23 +134,34 @@ class SkillRegistry:
             print(f"[ERROR] Failed to parse {md_file}: {e}")
 
     def _build_keyword_index(self):
-        """构建关键词索引"""
+        """构建关键词索引（支持中英文）"""
         self.keyword_index = []
+
+        # 中文停用词
+        chinese_stop_words = {'的', '是', '在', '有', '和', '了', '与', '对', '这', '那', '个', '中', '为',
+                              '以', '及', '等', '到', '从', '被', '把', '将', '能', '会', '可以', '需要',
+                              '要', '请', '用', '这', '那', '此', '该', '其', '它', '他', '她', '们'}
+        english_stop_words = {'the', 'and', 'or', 'in', 'on', 'at', 'to', 'for', 'with', 'by',
+                              'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being'}
 
         for tool in self.tools:
             # 从工具描述和关键词中提取关键词
             all_keywords = set(tool.keywords)
-            description_words = re.findall(r'\b\w+\b', tool.description.lower())
-            all_keywords.update(description_words)
 
-            # 去除停用词和短词
-            stop_words = {'the', 'and', 'or', 'in', 'on', 'at', 'to', 'for', 'with', 'by', 'a', 'an', 'is', 'are', 'was', 'were'}
-            keywords = [word for word in all_keywords if len(word) > 2 and word not in stop_words]
+            # 提取英文单词
+            description_words = re.findall(r'\b[a-zA-Z]+\b', tool.description.lower())
+            all_keywords.update([w for w in description_words if len(w) > 2 and w not in english_stop_words])
 
-            if keywords:
+            # 提取中文词语（2-4字）
+            chinese_phrases = re.findall(r'[\u4e00-\u9fff]+', tool.description)
+            for phrase in chinese_phrases:
+                if 2 <= len(phrase) <= 4 and phrase not in chinese_stop_words:
+                    all_keywords.add(phrase)
+
+            if all_keywords:
                 self.keyword_index.append(KeywordIndex(
                     tool_name=tool.name,
-                    keywords=keywords,
+                    keywords=list(all_keywords),
                     weight=1.0
                 ))
 

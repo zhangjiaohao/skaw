@@ -303,3 +303,8 @@ runtime = MiSKWARuntime()
 def get_runtime() -> MiSKWARuntime:
     """获取运行时环境的便捷函数"""
     return runtime
+
+
+def get_session(session_id: str) -> Optional[RuntimeSession]:
+    """获取会话的便捷函数"""
+    return runtime.get_session(session_id)

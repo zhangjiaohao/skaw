@@ -64,6 +64,17 @@ class RuntimeConfig:
 
 
 @dataclass
+class SkillMetadata:
+    """技能元数据"""
+    name: str
+    description: str = ""
+    version: str = "1.0.0"
+    author: str = ""
+    keywords: List[str] = field(default_factory=list)
+    permissions: List[str] = field(default_factory=list)
+
+
+@dataclass
 class ToolDefinition:
     """工具定义数据类"""
     name: str

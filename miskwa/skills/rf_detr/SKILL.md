@@ -8,6 +8,7 @@ tools:
       - 快速定位标准物体的位置和边界框
       [限制] 仅支持预定义的闭集类别，超出类别范围的检测任务必须使用 sam3_segmenter 的开放世界检测功能
       [优势] 速度极快，显存占用小，适合大规模批量检测
+      [联动] 检测后如需分割，可配合 segment_by_box 使用
     parameters:
       type: object
       properties:
@@ -25,6 +26,24 @@ tools:
           default: "both"
           description: 输出格式：count(仅数量)、boxes(仅坐标)、both(两者皆有)
       required: ["target_class"]
+    keywords:
+      - 检测
+      - 统计
+      - 数量
+      - 找出
+      - detect
+      - count
+      - find
+      - 船只
+      - 飞机
+      - 车辆
+      - 桥梁
+      - ship
+      - airplane
+      - vehicle
+      - bridge
+      - 静止
+      - 停靠
 ---
 
 # RF-DETR Skill
