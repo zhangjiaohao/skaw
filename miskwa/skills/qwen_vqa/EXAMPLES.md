@@ -1,4 +1,4 @@
-# Qwen VQA 使用示例
+# 图像理解工具 使用示例
 
 ## 基本示例
 
@@ -64,19 +64,14 @@ for result in results:
 
 ## 与其他工具的联动示例
 
-### 与rf_detr结合（检测+理解）
+### 与轻量检测工具结合（检测+理解）
 
 ```python
-from miskwa.skills.rf_detr import RFDetr
-from miskwa.skills.qwen_vqa import QwenVQA
-
 # 先检测目标
-detr = RFDetr()
-detections = detr.detect_objects(image_path="image.jpg")
+detections = detect_closed_set(image_path="image.jpg")
 
 # 基于检测结果进行理解
-vqa = QwenVQA()
-result = vqa.image_understanding(
+result = image_understanding(
     prompt="描述检测到的目标及其场景",
     context=f"检测到{len(detections)}个目标：{detections}"
 )
@@ -84,19 +79,14 @@ result = vqa.image_understanding(
 print(result)
 ```
 
-### 与sam3_segmenter结合（分割+理解）
+### 与图像分割工具结合（分割+理解）
 
 ```python
-from miskwa.skills.sam3_segmenter import SAM3Segmenter
-from miskwa.skills.qwen_vqa import QwenVQA
-
 # 先分割区域
-segmenter = SAM3Segmenter()
-segments = segmenter.segment_image(image_path="image.jpg", prompt="建筑物")
+segments = segment_by_point(image_path="image.jpg", prompt="建筑物")
 
 # 基于分割结果进行理解
-vqa = QwenVQA()
-result = vqa.image_understanding(
+result = image_understanding(
     prompt="分析分割出的建筑物特征",
     context=f"分割出{len(segments)}个建筑物区域"
 )

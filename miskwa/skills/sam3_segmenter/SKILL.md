@@ -1,5 +1,5 @@
 ---
-name: sam3_segmenter
+name: 图像分割工具
 description: 图像分割工具，像素级分割，显存占用大，OOM时需降级
 version: 1.0.0
 tools:
@@ -71,3 +71,10 @@ tools:
 ## 联动规则
 - 检测后分割：轻量检测工具 → 图像分割工具
 - 定位后分割：开放检测工具 → 图像分割工具
+
+## 【命名规范（必须遵守）】
+在规划步骤、反思说明、联动描述等所有对外输出中，必须使用功能名称，绝对禁止提及底层模型名称：
+- 本工具 = "图像分割工具"（禁止写 sam3、sam3_segmenter、segment_anything）
+- 轻量检测工具 = "轻量检测工具"（禁止写 rf_detr、rfdetr）
+- 图像理解工具 = "图像理解工具"（禁止写 qwen、qwen_vqa、qwen_vla）
+- 开放检测工具 = "开放检测工具"（禁止写 molmo2、molmo2_locator）

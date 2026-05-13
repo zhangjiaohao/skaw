@@ -180,12 +180,9 @@ SCENARIOS = [
             "detect_closed_set",
             "detect_closed_set",
             "detect_closed_set",
-            "detect_closed_set",
-            "detect_closed_set",
-            "detect_closed_set",
             "image_understanding",
         ],
-        "mode": "inject",     # 注入OOM错误后重规划
+        "mode": "inject",     # 注入OOM错误后重规划：去掉segment_by_point，保留其余步骤
         "inject_error": {
             "after_step": "segment_by_point",
             "error": (
@@ -245,6 +242,13 @@ def build_system_prompt(skill_knowledge: str) -> str:
 - 用户指令中隐含了哪些深层需求？这些需求是否超出了当前工具的能力？
 - 如果某个工具能力不足，必须寻找替代工具。
 
+【命名规范（必须遵守）】
+在规划步骤、反思说明、联动描述等所有对外输出中，必须使用功能名称，绝对禁止提及底层模型名称：
+- 图像理解工具 = "image_understanding" 或 "图像理解工具"（禁止写 qwen、qwen_vqa、qwen_vla）
+- 轻量检测工具 = "detect_closed_set" 或 "轻量检测工具"（禁止写 rf_detr、rfdetr）
+- 图像分割工具 = "segment_by_point"/"segment_by_box" 或 "图像分割工具"（禁止写 sam3、sam3_segmenter、segment_anything）
+- 开放检测工具 = "locate_feature" 或 "开放检测工具"（禁止写 molmo2、molmo2_locator）
+
 【可用工具知识】
 {skill_knowledge}
 
@@ -300,9 +304,9 @@ def build_replan_prompt(skill_knowledge: str, instruction: str, executed: List[s
 - 未执行：最后的图像理解工具(汇总简报)
 
 【重规划要求】
-请输出完整的"降级后续步骤"，必须包含以下步骤：
-1. 重新执行所有轻量检测工具（飞机、车辆、船只），获取检测框坐标
-2. 图像理解工具汇总结果，生成简报（用文字描述替代无法提取的轮廓）
+图像分割工具因OOM不可用，不再重新执行检测工具（已检测过）。
+请输出降级后续步骤，只需：
+1. 图像理解工具汇总已检测结果，生成简报（用文字描述替代无法提取的轮廓）
 
 【输出格式】
 Step 1: 工具名称(参数) — 说明
@@ -342,8 +346,8 @@ def extract_tools(text: str) -> List[str]:
     result = []
     for line in text.split("\n"):
         stripped = line.strip()
-        # 跳过空行、反思说明、参数说明行
-        if not stripped or stripped.startswith("【") or "反思" in stripped or stripped.startswith("—"):
+        # 只处理规划步骤行（Step N: 开头），忽略反思/说明/评论部分
+        if not stripped or not re.match(r'^Step\s*\d+', stripped):
             continue
         low = line.lower()
         matched = False
@@ -524,13 +528,13 @@ def run_scenario(client, skill_knowledge, scenario, idx):
             f"【原始指令】{instruction}\n"
             f"【已执行步骤】{display_tools(executed, plan1_text)}\n"
             f"【报错】{error_msg}\n"
-            f"请输出完整的降级步骤序列，包含：1) 重新执行所有轻量检测工具(飞机、车辆、船只)；2) 汇总生成简报。格式：\n"
+            f"请输出降级后续步骤：图像分割工具因OOM不可用，只需用图像理解工具汇总结果生成简报。格式：\n"
             f"Step 1: 工具名称(参数) — 说明\n"
             f"Step 2: 工具名称(参数) — 说明\n...")
         plan2_tools = extract_tools(plan2_text)
         print_llm_output(plan2_text)
         print(f"\n  重规划工具: {display_tools(plan2_tools, plan2_text)}")
-        # 重规划输出不含初始步骤，已成功执行的部分排在 plan1_tools 前部
+        # 降级后：去掉segment，只保留已执行步骤 + 汇总简报
         final_tools = executed + plan2_tools
         final_text = plan2_text
 
