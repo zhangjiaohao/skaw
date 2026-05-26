@@ -16,21 +16,13 @@ class SkawAgent:
         self.memory: Dict[str, Any] = {}
 
     def build_planning_prompt(self, user_request: str) -> str:
-        return f"""
-{self.registry.system_prompt()}
-
-用户任务：{user_request}
-
-可用工具语义描述：
-{self.registry.semantic_context()}
-
-请作为 skaw 主控大模型，按 ReAct 思路规划工具流。现在只规划，不执行。
-要求：
-1. 全部使用中文。
-2. 只使用已列出的工具。
-3. 给出工具顺序、每步输入、每步期望输出。
-4. 最后输出 JSON：{{"tool_sequence": [...], "steps": [...]}}
-""".strip()
+        sections = [
+            self.registry.system_prompt(),
+            f"用户任务：{user_request}",
+            "可用工具语义描述：",
+            self.registry.semantic_context(),
+        ]
+        return "\n\n".join(section for section in sections if section).strip()
 
     def plan(self, user_request: str) -> Dict[str, Any]:
         text = self.router.chat_text(self.build_planning_prompt(user_request))
