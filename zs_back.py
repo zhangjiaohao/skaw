@@ -9,37 +9,32 @@ from typing import Any, Dict, Iterable, List
 import requests
 
 from core import SkillRegistry
+from core.settings import DEFAULT_QUESTION, ROUTER_API_URL, ROUTER_MODEL, SCENE_SKILL_PATH, SKILLS_DIR
 
 
-API_URL = "http://127.0.0.1:8000/v1/chat/completions"
-QUESTION = "侦察西南角港口附近船只动向"
-SKILLS_DIR = "skills"
+API_URL = ROUTER_API_URL
+QUESTION = DEFAULT_QUESTION
 
 
-def build_prompt(output_mode: str, registry: SkillRegistry) -> str:
-    json_requirement = ""
-    if output_mode == "plan":
-        json_requirement = """
+def scene_context_for(question: str) -> str:
+    path = __import__("pathlib").Path(SCENE_SKILL_PATH)
+    if question.strip() == QUESTION and path.exists():
+        return path.read_text(encoding="utf-8").strip()
+    return ""
 
-输出模式要求：
-最后必须输出严格 JSON，不要 Markdown，不要额外文字。格式为：
-{
-  "tool_sequence": ["工具1", "工具2"],
-  "brief_reason": "一句话说明为什么这样安排"
-}
-""".rstrip()
 
-    return f"""
-{registry.system_prompt()}
-
-用户任务：{QUESTION}
-{json_requirement}
-""".strip()
+def build_prompt(registry: SkillRegistry) -> str:
+    scene_context = scene_context_for(QUESTION)
+    if scene_context:
+        sections = [scene_context, f"用户任务：{QUESTION}"]
+    else:
+        sections = [registry.system_prompt(), f"用户任务：{QUESTION}"]
+    return "\n\n".join(section for section in sections if section).strip()
 
 
 def iter_model_events(prompt: str) -> Iterable[Dict[str, str]]:
     payload = {
-        "model": "qwen",
+        "model": ROUTER_MODEL,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 4096,
         "temperature": 0.2,
@@ -106,7 +101,7 @@ def main() -> int:
 
     start_time = time.perf_counter()
     registry = SkillRegistry(SKILLS_DIR)
-    prompt = build_prompt(args.output_mode, registry)
+    prompt = build_prompt(registry)
     content_chunks: List[str] = []
 
     print(f"正在将任务发送至 {API_URL}：{QUESTION}\n")
