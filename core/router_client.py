@@ -15,6 +15,11 @@ class RouterClient:
         self.api_url = api_url
         self.model = model
 
+    def _post(self, payload: dict) -> requests.Response:
+        session = requests.Session()
+        session.trust_env = False
+        return session.post(self.api_url, headers={"Content-Type": "application/json"}, json=payload, timeout=300)
+
     def chat_text(self, prompt: str, *, max_tokens: int = 4096, temperature: float = 0.2) -> str:
         payload = {
             "model": self.model,
@@ -23,7 +28,7 @@ class RouterClient:
             "temperature": temperature,
             "stream": False,
         }
-        response = requests.post(self.api_url, headers={"Content-Type": "application/json"}, json=payload, timeout=300)
+        response = self._post(payload)
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"] or ""
 
@@ -47,7 +52,7 @@ class RouterClient:
             "temperature": temperature,
             "stream": False,
         }
-        response = requests.post(self.api_url, headers={"Content-Type": "application/json"}, json=payload, timeout=300)
+        response = self._post(payload)
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"] or ""
 

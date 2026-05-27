@@ -1,15 +1,15 @@
 # 关联分析工具
 
-整合前面工具输出，校验空间关系，过滤明显错误结果。
+展示用 SAM3 语义分割工具，固定提示词为 `["ship in sea"]`。当前版本只展示语义分割结果，不输出检测框，不参与后续逻辑推理。
 
 ```json
 {
   "name": "correlation_analysis",
   "display_name": "关联分析工具",
-  "description": "综合图像元数据、检测、分割、运动状态结果，排除不合理目标。",
-  "when_to_use": ["多个工具已有输出", "需要排除船只在陆地上的误检", "需要生成可信结果集"],
-  "parameters": {"type": "object", "required": ["observations"], "properties": {"observations": {"type": "object"}, "rules": {"type": "array"}}},
-  "returns": {"type": "object", "properties": {"validated_findings": {"type": "object"}, "rejected_cases": {"type": "array"}}},
-  "execution": {"command": null, "input_schema": {"observations": "object"}, "output_schema": {"validated_findings": "object"}}
+  "description": "展示ship in sea语义分割结果；当前不承担真实关联推理。",
+  "when_to_use": ["需要展示船只与海域关系", "需要演示关联分析步骤", "多个工具已有输出后展示辅助结果"],
+  "parameters": {"type": "object", "required": ["image"], "properties": {"image": {"type": "string", "description": "本地图像路径；缺省时executor上下文中的$input可作为后备"}}},
+  "returns": {"type": "object", "properties": {"ok": {"type": "boolean"}, "tool": {"type": "string"}, "type": {"type": "string", "const": "segmentation"}, "data": {"type": "object", "properties": {"prompts": {"type": "array"}, "display_only": {"type": "boolean", "const": true}, "segments": {"type": "array"}}}, "artifacts": {"type": "array", "description": "分割可视化图"}, "text": {"type": "string"}}},
+  "execution": {"callable": "skills.correlation_analysis.tool:run", "input_schema": {"image": "string"}, "output_schema": {"ok": "boolean", "type": "segmentation", "data": "object", "artifacts": "array", "text": "string"}}
 }
 ```
