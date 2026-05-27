@@ -1,6 +1,6 @@
 # 轻量船机检测工具
 
-快速闭集船只/飞机检测工具，适合在局部图或机场/港口相关区域中检测船只和飞机目标。
+使用启动期模型池中的 YOLO26 模型快速检测船只和飞机目标，只输出 ship 和 airplane 类别的框、置信度和可视化图。
 
 ```json
 {
@@ -10,23 +10,35 @@
   "when_to_use": ["需要在局部图上检测船只", "需要检测飞机目标", "目标类别限定为船只或飞机且优先使用轻量工具"],
   "parameters": {
     "type": "object",
-    "required": ["image_path", "classes"],
+    "required": ["image"],
     "properties": {
-      "image_path": {"type": "string"},
-      "classes": {"type": "array", "items": {"type": "string", "enum": ["船", "飞机"]}},
+      "image": {"type": "string", "description": "本地图像路径，通常为$input或$image_cropper.artifacts[0].path"},
+      "classes": {"type": "array", "items": {"type": "string", "enum": ["ship", "airplane", "船", "飞机"]}, "description": "可选，默认检测ship和airplane"},
       "threshold": {"type": "number", "default": 0.5}
     }
   },
   "returns": {
     "type": "object",
     "properties": {
-      "detections": {"type": "array", "description": "船只/飞机检测框、置信度和类别"}
+      "ok": {"type": "boolean"},
+      "tool": {"type": "string"},
+      "type": {"type": "string", "const": "detections"},
+      "data": {
+        "type": "object",
+        "properties": {
+          "classes": {"type": "array"},
+          "threshold": {"type": "number"},
+          "detections": {"type": "array", "description": "ship/airplane检测框、中心点和置信度，按置信度降序"}
+        }
+      },
+      "artifacts": {"type": "array", "description": "检测可视化图"},
+      "text": {"type": "string"}
     }
   },
   "execution": {
-    "command": null,
-    "input_schema": {"image_path": "string", "classes": "array", "threshold": "number"},
-    "output_schema": {"detections": "array"}
+    "callable": "skills.light_ship_airplane_detector.tool:run",
+    "input_schema": {"image": "string", "classes": "array?", "threshold": "number?"},
+    "output_schema": {"ok": "boolean", "type": "detections", "data": "object", "artifacts": "array", "text": "string"}
   }
 }
 ```
