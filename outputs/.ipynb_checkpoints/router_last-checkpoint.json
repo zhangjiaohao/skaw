@@ -1,0 +1,113 @@
+{
+  "raw_text": "思考过程：\n1.  **任务分析**：用户要求“侦察西南角港口附近船只动向”。这是一个具体的局部区域侦察任务，涉及定位港口、裁剪特定区域、检测船只并分析其运动状态。\n2.  **工具选择与流程规划**：\n    *   首先需要获取图像的基础信息（分辨率、坐标等），以便确定“西南角”的具体像素范围，因此第一步使用**图像信息分析工具**。\n    *   为了快速理解图像整体内容并确认是否有港口存在，使用**轻量图像理解工具**进行初步语义判断。\n    *   接着需要精确定位港口位置，使用**轻量港口检测工具**。\n    *   根据港口位置和图像信息分析得出的西南角区域，使用**图像切割工具**裁剪出目标区域，以便后续精细分析。\n    *   在裁剪后的局部图中，使用**轻量船机检测工具**快速发现船只目标。\n    *   针对检测到的船只，使用**船只运动状态识别工具**分析尾迹和方向，判断动向。\n    *   使用**关联分析工具**综合上述所有结果，排除误检，确保逻辑自洽。\n    *   最后，使用**情报生成工具**将分析结果转化为中文情报报告。\n3.  **参数映射**：\n    *   图像信息分析：输入 `$input`。\n    *   轻量图像理解：输入 `$input`。\n    *   轻量港口检测：输入 `$input`。\n    *   图像切割：输入 `$input`，裁剪区域参数引用 `$image_info_analyzer.data.regions.southwest`。\n    *   轻量船机检测：输入裁剪后的图像路径 `$image_cropper.artifacts[0].path`。\n    *   船只运动状态识别：输入裁剪后的图像路径 `$image_cropper.artifacts[0].path`。\n    *   关联分析：输入前序所有工具的输出（逻辑上隐含在流程中，此处主要关注输入图像流，参数对象留空或引用上下文，根据约定主要关注图像流）。\n    *   情报生成：输入 `$text_context`（代表前序分析生成的文本上下文）。\n4.  **格式检查**：确保输出为纯 JSON，且工具名称与参数格式符合约定。\n\n```json\n{\n  \"c\": [\n    [\"图像信息分析工具\", {\"image\": \"$input\"}],\n    [\"轻量图像理解工具\", {\"image\": \"$input\"}],\n    [\"轻量港口检测工具\", {\"image\": \"$input\"}],\n    [\"图像切割工具\", {\"image\": \"$input\", \"region\": \"$image_info_analyzer.data.regions.southwest\"}],\n    [\"轻量船机检测工具\", {\"image\": \"$image_cropper.artifacts[0].path\"}],\n    [\"船只运动状态识别工具\", {\"image\": \"$image_cropper.artifacts[0].path\"}],\n    [\"关联分析工具\", {\"image\": \"$image_cropper.artifacts[0].path\"}],\n    [\"情报生成工具\", {\"inputs\": \"$text_context\"}]\n  ]\n}\n```",
+  "payload": {
+    "c": [
+      [
+        "图像信息分析工具",
+        {
+          "image": "$input"
+        }
+      ],
+      [
+        "轻量图像理解工具",
+        {
+          "image": "$input"
+        }
+      ],
+      [
+        "轻量港口检测工具",
+        {
+          "image": "$input"
+        }
+      ],
+      [
+        "图像切割工具",
+        {
+          "image": "$input",
+          "region": "$image_info_analyzer.data.regions.southwest"
+        }
+      ],
+      [
+        "轻量船机检测工具",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "船只运动状态识别工具",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "关联分析工具",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "情报生成工具",
+        {
+          "inputs": "$text_context"
+        }
+      ]
+    ]
+  },
+  "normalized_plan": {
+    "c": [
+      [
+        "image_info_analyzer",
+        {
+          "image": "$input"
+        }
+      ],
+      [
+        "light_image_understanding",
+        {
+          "image": "$input"
+        }
+      ],
+      [
+        "light_harbor_detector",
+        {
+          "image": "$input",
+          "threshold": 0.1
+        }
+      ],
+      [
+        "image_cropper",
+        {
+          "image": "$input",
+          "box": "$image_info_analyzer.data.regions.southwest"
+        }
+      ],
+      [
+        "light_ship_airplane_detector",
+        {
+          "image": "$image_cropper.artifacts[0].path",
+          "threshold": 0.1
+        }
+      ],
+      [
+        "ship_motion_state",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "correlation_analysis",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "intelligence_generation",
+        {
+          "inputs": "$text_context",
+          "image": "$image_cropper.artifacts[0].path",
+          "format": "中文情报结论、可信度及限制条件"
+        }
+      ]
+    ]
+  }
+}

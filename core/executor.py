@@ -11,6 +11,7 @@ from .tool_protocol import ToolResult, error_result
 
 DISPLAY_NAME_TO_NAME = {
     "图像信息分析工具": "image_info_analyzer",
+    "船只检测工具": "ship_detector",
     "轻量港口检测工具": "light_harbor_detector",
     "轻量船机检测工具": "light_ship_airplane_detector",
     "目标分割工具": "segmenter",

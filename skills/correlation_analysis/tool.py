@@ -8,6 +8,7 @@ from core.tool_protocol import error_result, success_result
 
 TOOL_NAME = "correlation_analysis"
 PROMPTS = ["ship in sea"]
+SAM3_CONF = 0.24
 
 
 def run(args: Dict[str, Any], context: Dict[str, Any] | None = None, models: Any = None) -> Dict[str, Any]:
@@ -17,15 +18,48 @@ def run(args: Dict[str, Any], context: Dict[str, Any] | None = None, models: Any
     if not image:
         return error_result(tool=TOOL_NAME, error="missing required argument: image", result_type="segmentation")
     pool = models or DEFAULT_MODEL_POOL
+    predictor = pool.sam3_predictor
+    old_conf = _set_predictor_conf(predictor, SAM3_CONF)
     try:
-        _segments, artifact = run_sam3_text_segmentation(
-            predictor=pool.sam3_predictor,
+        segments, artifact = run_sam3_text_segmentation(
+            predictor=predictor,
             image=str(image),
             prompts=PROMPTS,
             tool_name=TOOL_NAME,
-            include_segments=False,
+            include_segments=True,
         )
     except Exception as exc:
         return error_result(tool=TOOL_NAME, error=str(exc), result_type="segmentation")
-    data = {"prompts": PROMPTS, "display_only": True, "segments": []}
-    return success_result(tool=TOOL_NAME, result_type="segmentation", data=data, artifacts=[artifact], text="展示ship in sea语义分割结果；该工具当前不参与后续逻辑推理。")
+    finally:
+        _restore_predictor_conf(old_conf)
+
+    data = {"prompts": PROMPTS, "conf": SAM3_CONF, "display_only": False, "segments": segments}
+    return success_result(
+        tool=TOOL_NAME,
+        result_type="segmentation",
+        data=data,
+        artifacts=[artifact],
+        text=f"以阈值{SAM3_CONF}完成ship in sea语义分割与关联展示，得到{len(segments)}个候选区域。",
+    )
+
+
+def _set_predictor_conf(predictor: Any, conf: float) -> list[tuple[Any, str, Any]]:
+    changed: list[tuple[Any, str, Any]] = []
+    args = getattr(predictor, "args", None)
+    if args is not None and hasattr(args, "conf"):
+        changed.append((args, "conf", getattr(args, "conf")))
+        setattr(args, "conf", conf)
+
+    overrides = getattr(predictor, "overrides", None)
+    if isinstance(overrides, dict) and "conf" in overrides:
+        changed.append((overrides, "conf", overrides.get("conf")))
+        overrides["conf"] = conf
+    return changed
+
+
+def _restore_predictor_conf(changed: list[tuple[Any, str, Any]]) -> None:
+    for target, key, value in reversed(changed):
+        if isinstance(target, dict):
+            target[key] = value
+        else:
+            setattr(target, key, value)
