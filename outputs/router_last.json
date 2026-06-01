@@ -1,5 +1,5 @@
 {
-  "raw_text": "思考过程：\n1.  **任务分析**：用户请求“汇报该区域情况”，输入图像为 `/root/autodl-tmp/code/agent/test_imgs/zs_2_imgs/11979.jpg`。\n2.  **规则匹配**：根据预设规则，当问题是“汇报该区域情况”时，正常规划必须是：图像信息分析 -> 目标分割 -> 情报生成。\n3.  **异常注入检查**：当前场景未收到“突发程序调用，显存不足”或“错误注入”信息，因此执行正常规划流程，无需切换至轻量级检测模型。\n4.  **工具链构建**：\n    *   **第一步：图像信息分析工具**。读取图像基础信息（分辨率、格式等），为后续处理提供元数据。参数 `image` 设为 `$input`。\n    *   **第二步：目标分割工具**。对图像中的关键区域或目标进行像素级分割，以获取详细的区域轮廓和空间分布，作为情报生成的依据。参数 `image` 设为 `$input`。\n    *   **第三步：情报生成工具**。基于前两步的分析结果（元数据和分割结果），综合生成中文情报结论。参数 `inputs` 设为 `$text_context`（此处指代前序步骤的综合输出上下文）。\n5.  **参数格式化**：按照要求，图像参数统一使用 `image`，原图引用 `$input`，情报生成输入引用 `$text_context`。\n6.  **最终输出**：将上述规划转换为指定的 JSON 格式。\n\n```json\n{\n  \"c\": [\n    [\"图像信息分析工具\", {\"image\": \"$input\"}],\n    [\"目标分割工具\", {\"image\": \"$input\"}],\n    [\"情报生成工具\", {\"inputs\": \"$text_context\"}]\n  ]\n}\n```",
+  "raw_text": "思考过程：\n1.  **任务分析**：用户的核心需求是“侦察西南角港口附近船只动向”。这意味着任务流程需要包含：定位西南角、识别港口、裁剪该区域、检测船只、分析船只运动状态、关联验证以及最终生成情报。\n2.  **工具选择与排序**：\n    *   首先需要获取图像基础信息（分辨率、坐标等），以便确定“西南角”的具体像素范围，因此第一步使用**图像信息分析工具**。\n    *   为了快速确认图像整体语义并辅助定位，使用**轻量图像理解工具**进行初步判断。\n    *   任务明确指向“港口”，需要精确定位港口位置，使用**轻量港口检测工具**。\n    *   基于港口位置和西南角信息，需要裁剪出局部图像以便后续精细分析，使用**图像切割工具**。\n    *   在裁剪后的局部图中，需要检测具体的船只目标，使用**船只检测工具**。\n    *   检测到船只后，需要判断其“动向”，使用**船只运动状态识别工具**。\n    *   为了排除误检（如将浮标误认为船只）并综合所有信息，使用**关联分析工具**。\n    *   最后，将分析结果转化为可读的情报，使用**情报生成工具**。\n3.  **参数映射**：\n    *   图像信息分析工具：输入为 `$input`。\n    *   轻量图像理解工具：输入为 `$input`。\n    *   轻量港口检测工具：输入为 `$input`。\n    *   图像切割工具：输入为 `$input`，裁剪区域参数引用图像信息分析工具输出的西南角区域 `$image_info_analyzer.data.regions.southwest`。\n    *   船只检测工具：输入为裁剪后的图像 `$image_cropper.artifacts[0].path`。\n    *   船只运动状态识别工具：输入为裁剪后的图像 `$image_cropper.artifacts[0].path`。\n    *   关联分析工具：输入为上述所有工具的中间结果（在 JSON 中通常隐含依赖，此处主要体现流程顺序，参数对象中可留空或引用上下文，根据约定主要关注输入图像流）。\n    *   情报生成工具：输入为 `$text_context`（代表前序分析的综合文本描述）。\n4.  **格式检查**：确保输出为纯 JSON，且符合 `{\"c\": [[工具名, 参数对象], ...]}` 的格式，全程中文。\n\n```json\n{\n  \"c\": [\n    [\n      \"图像信息分析工具\",\n      {\n        \"image\": \"$input\"\n      }\n    ],\n    [\n      \"轻量图像理解工具\",\n      {\n        \"image\": \"$input\"\n      }\n    ],\n    [\n      \"轻量港口检测工具\",\n      {\n        \"image\": \"$input\"\n      }\n    ],\n    [\n      \"图像切割工具\",\n      {\n        \"image\": \"$input\",\n        \"region\": \"$image_info_analyzer.data.regions.southwest\"\n      }\n    ],\n    [\n      \"船只检测工具\",\n      {\n        \"image\": \"$image_cropper.artifacts[0].path\"\n      }\n    ],\n    [\n      \"船只运动状态识别工具\",\n      {\n        \"image\": \"$image_cropper.artifacts[0].path\"\n      }\n    ],\n    [\n      \"关联分析工具\",\n      {\n        \"image\": \"$image_cropper.artifacts[0].path\"\n      }\n    ],\n    [\n      \"情报生成工具\",\n      {\n        \"inputs\": \"$text_context\"\n      }\n    ]\n  ]\n}\n```",
   "payload": {
     "c": [
       [
@@ -9,9 +9,40 @@
         }
       ],
       [
-        "目标分割工具",
+        "轻量图像理解工具",
         {
           "image": "$input"
+        }
+      ],
+      [
+        "轻量港口检测工具",
+        {
+          "image": "$input"
+        }
+      ],
+      [
+        "图像切割工具",
+        {
+          "image": "$input",
+          "region": "$image_info_analyzer.data.regions.southwest"
+        }
+      ],
+      [
+        "船只检测工具",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "船只运动状态识别工具",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "关联分析工具",
+        {
+          "image": "$image_cropper.artifacts[0].path"
         }
       ],
       [
@@ -31,9 +62,41 @@
         }
       ],
       [
-        "segmenter",
+        "light_image_understanding",
         {
           "image": "$input"
+        }
+      ],
+      [
+        "light_harbor_detector",
+        {
+          "image": "$input",
+          "threshold": 0.1
+        }
+      ],
+      [
+        "image_cropper",
+        {
+          "image": "$input",
+          "box": "$image_info_analyzer.data.regions.southwest"
+        }
+      ],
+      [
+        "ship_detector",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "ship_motion_state",
+        {
+          "image": "$image_cropper.artifacts[0].path"
+        }
+      ],
+      [
+        "correlation_analysis",
+        {
+          "image": "$image_cropper.artifacts[0].path"
         }
       ],
       [

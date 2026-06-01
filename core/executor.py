@@ -3,7 +3,7 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, Iterator, List, Mapping
 
 from .registry import SkillRegistry
 from .tool_protocol import ToolResult, error_result
@@ -49,6 +49,14 @@ class ToolExecutor:
         self.models = models
 
     def execute(self, plan: Mapping[str, Any], *, input_image: str) -> Dict[str, Any]:
+        context = None
+        for event in self.execute_iter(plan, input_image=input_image):
+            context = event["context"]
+        if context is None:
+            return ExecutionContext(input_image=input_image).as_public_dict()
+        return context
+
+    def execute_iter(self, plan: Mapping[str, Any], *, input_image: str) -> Iterator[Dict[str, Any]]:
         context = ExecutionContext(input_image=input_image)
         calls = plan.get("c")
         if not isinstance(calls, list):
@@ -61,10 +69,16 @@ class ToolExecutor:
             context.results[tool_name] = result
             if result.get("text"):
                 context.text_context.append(f"[{tool_name}] {result['text']}")
+            public_context = context.as_public_dict()
+            yield {
+                "index": index + 1,
+                "tool": tool_name,
+                "args": args,
+                "result": result,
+                "context": public_context,
+            }
             if not result.get("ok"):
                 break
-
-        return context.as_public_dict()
 
     def _parse_call(self, call: Any, index: int) -> tuple[str, Dict[str, Any]]:
         if not isinstance(call, list) or len(call) != 2:
