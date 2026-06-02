@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Mapping
 import psutil
 import streamlit as st
 
+from change_detection_backend import CHANGE_QUESTION, is_change_question, run_change_detection, scenario_for_image
 from run_agent_backend import DEMO_IMAGES, LONG_QUESTION, SHORT_QUESTION, artifact_paths, run_agent
 
 APP_TITLE = "分析智能体"
@@ -19,17 +20,23 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 SCENARIO_LABELS = {
     "long": "侦察西南角港口附近船只动向",
     "short": "汇报该区域情况",
+    "change": CHANGE_QUESTION,
 }
 PROMPT_TO_SCENARIO = {
     LONG_QUESTION: "long",
     SHORT_QUESTION: "short",
+    CHANGE_QUESTION: "change",
 }
 
 
 def list_images() -> List[Path]:
     if not IMAGE_ROOT.exists():
         return []
-    return sorted(path for path in IMAGE_ROOT.rglob("*") if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES)
+    return sorted(
+        path
+        for path in IMAGE_ROOT.rglob("*")
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES and ".ipynb_checkpoints" not in path.parts
+    )
 
 
 def rel_label(path: Path) -> str:
@@ -234,6 +241,32 @@ def render_preview_gallery(container: Any, source_image: str, artifacts: list[tu
                 st.image(str(path), caption=f"{tool}: {path.name}", use_container_width=True)
 
 
+def render_change_gallery(container: Any, selected_image: str, artifacts: list[tuple[str, Path]]) -> None:
+    scenario = scenario_for_image(selected_image)
+    with container.container():
+        if scenario:
+            before = str(scenario["before"])
+            after = str(scenario["after"])
+            c1, c2 = st.columns(2, gap="small")
+            with c1:
+                st.image(before, caption=f"前时相：{Path(before).name}", use_container_width=True)
+            with c2:
+                st.image(after, caption=f"后时相：{Path(after).name}", use_container_width=True)
+        else:
+            st.image(selected_image, use_container_width=True)
+        if artifacts:
+            st.markdown("<div class='panel-title'>中间结果</div>", unsafe_allow_html=True)
+            for tool, path in artifacts:
+                st.image(str(path), caption=f"{tool}: {path.name}", use_container_width=True)
+
+
+def render_default_preview(container: Any, selected_image: str) -> None:
+    if scenario_for_image(selected_image):
+        render_change_gallery(container, selected_image, [])
+    else:
+        render_preview_gallery(container, selected_image, [])
+
+
 def run_flow(
     question: str,
     image: str,
@@ -327,6 +360,57 @@ def run_flow(
     render_gpu(gpu_box)
 
 
+def run_change_flow(image: str, live_box: Any, preview_box: Any, result_box: Any, gpu_box: Any) -> None:
+    log = f"问题：{CHANGE_QUESTION}\n图像：{image}\n"
+    visual_artifacts: list[tuple[str, Path]] = []
+    render_log(live_box, log)
+    render_result(result_box, "")
+    render_change_gallery(preview_box, image, visual_artifacts)
+    render_gpu(gpu_box)
+
+    def on_token(text: str) -> None:
+        nonlocal log
+        log += text
+        render_log(live_box, log)
+
+    def on_step(event: Dict[str, Any]) -> None:
+        nonlocal log, visual_artifacts
+        result = event["result"]
+        summary = event["summary"]
+        status = "完成" if result.get("ok") else "失败"
+        log = append_log(log, f"\n[变化检测工具] {status}")
+        if result.get("text"):
+            log = append_log(log, str(result["text"]))
+        for path_text in summary.get("artifact_paths") or []:
+            path = Path(path_text)
+            log = append_log(log, f"可视化：{path}")
+            if path.exists() and ("change_detection", path) not in visual_artifacts:
+                visual_artifacts.append(("change_detection", path))
+        if result.get("error"):
+            log = append_log(log, f"错误：{result['error']}")
+        render_log(live_box, log)
+        render_change_gallery(preview_box, image, visual_artifacts)
+        render_gpu(gpu_box)
+
+    try:
+        record = run_change_detection(image, on_token=on_token, on_step=on_step)
+    except Exception as exc:
+        log = append_log(log, f"\n[错误] 变化检测失败：{exc}")
+        render_log(live_box, log)
+        render_result(result_box, "变化检测失败。")
+        return
+
+    log = append_log(log, "\n[执行完成]")
+    log = append_log(log, f"场景：{record['scenario']}")
+    log = append_log(log, f"记录：{record['output_path']}")
+    log = append_log(log, f"耗时：{record['elapsed_seconds']:.3f} 秒")
+    log = append_log(log, f"状态：{'通过' if record['ok'] else '未通过'}")
+    render_log(live_box, log)
+    render_result(result_box, record.get("final_text") or "未生成最终结果。")
+    render_change_gallery(preview_box, image, visual_artifacts)
+    render_gpu(gpu_box)
+
+
 def apply_scenario() -> None:
     scenario_name = st.session_state.get("preset_scenario", "long")
     question = SCENARIO_LABELS[scenario_name]
@@ -372,7 +456,7 @@ def main() -> None:
         with preset_col:
             st.selectbox(
                 "预设",
-                ["long", "short"],
+                ["long", "short", "change"],
                 format_func=lambda name: SCENARIO_LABELS[name],
                 label_visibility="collapsed",
                 key="preset_scenario",
@@ -406,7 +490,7 @@ def main() -> None:
 
         st.markdown("<div class='panel-title'>预览</div>", unsafe_allow_html=True)
         preview_box = st.empty()
-        render_preview_gallery(preview_box, selected_image, [])
+        render_default_preview(preview_box, selected_image)
 
         st.markdown("<div class='panel-title'>结果</div>", unsafe_allow_html=True)
         result_box = st.empty()
@@ -417,17 +501,21 @@ def main() -> None:
         if not prompt:
             render_log(live_box, "请输入 prompt。")
             return
-        error_injection = bool(st.session_state.get("error_injection"))
-        st.session_state["error_injection"] = False
-        run_flow(
-            prompt,
-            selected_image,
-            live_box,
-            preview_box,
-            result_box,
-            gpu_box,
-            error_injection=error_injection,
-        )
+        if is_change_question(prompt):
+            st.session_state["error_injection"] = False
+            run_change_flow(selected_image, live_box, preview_box, result_box, gpu_box)
+        else:
+            error_injection = bool(st.session_state.get("error_injection"))
+            st.session_state["error_injection"] = False
+            run_flow(
+                prompt,
+                selected_image,
+                live_box,
+                preview_box,
+                result_box,
+                gpu_box,
+                error_injection=error_injection,
+            )
 
 
 if __name__ == "__main__":
