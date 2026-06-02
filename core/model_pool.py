@@ -33,6 +33,7 @@ class ModelPool:
         if self._sam3_predictor is None:
             if not self.sam3_model_path.exists():
                 raise FileNotFoundError(f"SAM3 model not found: {self.sam3_model_path}")
+            import torch
             from ultralytics.models.sam import SAM3SemanticPredictor
 
             overrides = {
@@ -40,7 +41,7 @@ class ModelPool:
                 "task": "segment",
                 "mode": "predict",
                 "model": str(self.sam3_model_path),
-                "half": True,
+                "half": torch.cuda.is_available(),
                 "save": False,
                 "verbose": False,
             }

@@ -64,7 +64,9 @@ class RouterClient:
             "temperature": temperature,
             "stream": True,
         }
-        with requests.post(self.api_url, headers={"Content-Type": "application/json"}, json=payload, stream=True, timeout=300) as response:
+        session = requests.Session()
+        session.trust_env = False
+        with session.post(self.api_url, headers={"Content-Type": "application/json"}, json=payload, stream=True, timeout=300) as response:
             response.raise_for_status()
             for raw_line in response.iter_lines(decode_unicode=False):
                 if not raw_line:
