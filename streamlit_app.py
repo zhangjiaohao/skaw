@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import random
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -17,6 +18,9 @@ from run_agent_backend import DEMO_IMAGES, LONG_QUESTION, SHORT_QUESTION, artifa
 APP_TITLE = "分析智能体"
 IMAGE_ROOT = Path("/root/autodl-tmp/code/agent/test_imgs")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+INTELLIGENCE_SEMANTIC_PATH = Path("/root/autodl-tmp/code/agent/skaw/skills/intelligence_generation/Semantic.md")
+ONLINE_UPDATE_BEGIN = "<!-- ONLINE_UPDATE_ONCE_BEGIN -->"
+ONLINE_UPDATE_END = "<!-- ONLINE_UPDATE_ONCE_END -->"
 SCENARIO_LABELS = {
     "long": "侦察西南角港口附近船只动向",
     "short": "汇报该区域情况",
@@ -214,6 +218,35 @@ def render_gpu_fragment(container: Any) -> None:
 
 def append_log(log: str, line: str) -> str:
     return f"{log}\n{line}" if log else line
+
+
+def strip_online_update_block(text: str) -> str:
+    pattern = re.compile(
+        rf"\n*\s*{re.escape(ONLINE_UPDATE_BEGIN)}.*?{re.escape(ONLINE_UPDATE_END)}\s*",
+        re.S,
+    )
+    return pattern.sub("\n", text).rstrip() + "\n"
+
+
+def apply_online_update_once(rule_text: str) -> str | None:
+    rule_text = rule_text.strip()
+    if not rule_text:
+        return None
+    original = INTELLIGENCE_SEMANTIC_PATH.read_text(encoding="utf-8")
+    base = strip_online_update_block(original)
+    block = (
+        f"\n{ONLINE_UPDATE_BEGIN}\n"
+        "## ONLINE_UPDATE_ONCE\n"
+        f"{rule_text}\n"
+        f"{ONLINE_UPDATE_END}\n"
+    )
+    INTELLIGENCE_SEMANTIC_PATH.write_text(base.rstrip() + "\n" + block, encoding="utf-8")
+    return original
+
+
+def restore_online_update(original_text: str | None) -> None:
+    if original_text is not None:
+        INTELLIGENCE_SEMANTIC_PATH.write_text(original_text, encoding="utf-8")
 
 
 def latest_image_artifact(result: Mapping[str, Any]) -> Path | None:
@@ -421,6 +454,10 @@ def activate_injection() -> None:
     st.session_state["error_injection"] = True
 
 
+def submit_online_update() -> None:
+    st.session_state["online_update_pending_text"] = str(st.session_state.get("online_update_text") or "").strip()
+
+
 def main() -> None:
     st.set_page_config(page_title=APP_TITLE, layout="wide")
     css()
@@ -431,6 +468,12 @@ def main() -> None:
         st.session_state["selected_image_path"] = DEMO_IMAGES[LONG_QUESTION]
     if "error_injection" not in st.session_state:
         st.session_state["error_injection"] = False
+    if "online_update_text" not in st.session_state:
+        st.session_state["online_update_text"] = ""
+    if "online_update_consumed_text" not in st.session_state:
+        st.session_state["online_update_consumed_text"] = ""
+    if "online_update_pending_text" not in st.session_state:
+        st.session_state["online_update_pending_text"] = ""
 
     left, right = st.columns([0.31, 0.69], gap="large")
     image_options = [str(path) for path in list_images()]
@@ -482,6 +525,21 @@ def main() -> None:
         st.markdown("<div class='panel-title'>实时输出</div>", unsafe_allow_html=True)
         live_box = st.empty()
         render_log(live_box, "等待运行。")
+        st.markdown("<div class='panel-title'>在线更新</div>", unsafe_allow_html=True)
+        st.text_area(
+            "在线更新",
+            key="online_update_text",
+            height=84,
+            label_visibility="collapsed",
+        )
+        update_col, status_col = st.columns([0.34, 0.66], gap="small")
+        with update_col:
+            st.button("提交", use_container_width=True, on_click=submit_online_update)
+        pending_update = str(st.session_state.get("online_update_pending_text") or "").strip()
+        status_text = "在线更新：已提交，下次运行生效" if pending_update else "在线更新：未提交"
+        state_class = "inject-state active" if pending_update else "inject-state"
+        with status_col:
+            st.markdown(f"<div class='{state_class}'>{status_text}</div>", unsafe_allow_html=True)
 
     with right:
         st.markdown("<div class='panel-title'>GPU</div>", unsafe_allow_html=True)
@@ -501,21 +559,34 @@ def main() -> None:
         if not prompt:
             render_log(live_box, "请输入 prompt。")
             return
-        if is_change_question(prompt):
-            st.session_state["error_injection"] = False
-            run_change_flow(selected_image, live_box, preview_box, result_box, gpu_box)
-        else:
-            error_injection = bool(st.session_state.get("error_injection"))
-            st.session_state["error_injection"] = False
-            run_flow(
-                prompt,
-                selected_image,
-                live_box,
-                preview_box,
-                result_box,
-                gpu_box,
-                error_injection=error_injection,
-            )
+        online_update = str(st.session_state.get("online_update_pending_text") or "").strip()
+        consumed_update = str(st.session_state.get("online_update_consumed_text") or "").strip()
+        effective_online_update = online_update if online_update and online_update != consumed_update else ""
+        original_semantic = None
+        try:
+            original_semantic = apply_online_update_once(effective_online_update)
+            if original_semantic is not None:
+                render_log(live_box, f"在线更新已写入情报生成工具，本次运行后自动恢复。\n规则：{effective_online_update}")
+            if is_change_question(prompt):
+                st.session_state["error_injection"] = False
+                run_change_flow(selected_image, live_box, preview_box, result_box, gpu_box)
+            else:
+                error_injection = bool(st.session_state.get("error_injection"))
+                st.session_state["error_injection"] = False
+                run_flow(
+                    prompt,
+                    selected_image,
+                    live_box,
+                    preview_box,
+                    result_box,
+                    gpu_box,
+                    error_injection=error_injection,
+                )
+        finally:
+            restore_online_update(original_semantic)
+            if effective_online_update:
+                st.session_state["online_update_consumed_text"] = effective_online_update
+                st.session_state["online_update_pending_text"] = ""
 
 
 if __name__ == "__main__":

@@ -14,6 +14,9 @@ DEFAULT_FORMAT = "中文军事情报通报"
 DEFAULT_USER_PROMPT = "根据图像和前序工具结果形成情报产出。"
 SOUTHWEST_HARBOR_MOTION_QUESTION = "侦察西南角港口附近船只动向"
 AREA_REPORT_QUESTION = "汇报该区域情况"
+SEMANTIC_PATH = Path(__file__).with_name("Semantic.md")
+ONLINE_UPDATE_BEGIN = "<!-- ONLINE_UPDATE_ONCE_BEGIN -->"
+ONLINE_UPDATE_END = "<!-- ONLINE_UPDATE_ONCE_END -->"
 
 
 def run(args: Dict[str, Any], context: Dict[str, Any] | None = None, models: Any = None) -> Dict[str, Any]:
@@ -37,9 +40,23 @@ def run(args: Dict[str, Any], context: Dict[str, Any] | None = None, models: Any
     try:
         structured_context = _structured_context(context)
         tool_facts = _derive_tool_facts(user_prompt, structured_context)
+        online_rules = _read_online_update_rules()
         if _is_southwest_harbor_motion_task(user_prompt):
             image_understanding = ""
             report = _build_southwest_cross_validation_report(structured_context)
+            if online_rules:
+                client = _router_client(models)
+                report = client.chat_text(
+                    _build_online_revision_prompt(
+                        user_prompt=user_prompt,
+                        draft=report,
+                        tool_facts=tool_facts,
+                        online_rules=online_rules,
+                        output_format=output_format,
+                    ),
+                    max_tokens=max_tokens,
+                    temperature=0.1,
+                )
         else:
             client = _router_client(models)
             image_understanding = client.chat_vision(
@@ -56,6 +73,7 @@ def run(args: Dict[str, Any], context: Dict[str, Any] | None = None, models: Any
                     inputs=inputs,
                     structured_context=structured_context,
                     tool_facts=tool_facts,
+                    online_rules=online_rules,
                     output_format=output_format,
                 ),
                 max_tokens=max_tokens,
@@ -85,6 +103,7 @@ def run(args: Dict[str, Any], context: Dict[str, Any] | None = None, models: Any
         "image_understanding": image_understanding,
         "input_summary": _stringify(inputs),
         "tool_facts": tool_facts,
+        "online_update_rules": online_rules,
         "report_violations": _report_violations(report, structured_context, user_prompt),
         "structured_context": structured_context,
         "output_format": output_format,
@@ -112,6 +131,7 @@ def _build_report_prompt(
     inputs: Any,
     structured_context: Any,
     tool_facts: str,
+    online_rules: str,
     output_format: str,
 ) -> str:
     return (
@@ -127,6 +147,7 @@ def _build_report_prompt(
         f"{_stringify(structured_context)}\n\n"
         "工具事实摘要（如与VLM理解冲突，优先采用本摘要和结构化结果）：\n"
         f"{tool_facts.strip() or '无额外结构化事实。'}\n\n"
+        f"{_online_rules_section(online_rules)}"
         "成文要求：\n"
         "1. 直接给出情报判断，围绕用户问题组织内容。\n"
         "2. 涉及数量、类别、位置、检测框、分割结果、运动状态或关联关系时，必须优先使用“工具事实摘要”和前序工具结构化结果；VLM理解只作补充，不得覆盖已成功工具的计数和类别。\n"
@@ -141,6 +162,25 @@ def _build_report_prompt(
         "11. 不编造图像和工具输出之外的信息。\n"
         "12. 不要在正文中复述“不得”“约束”“工具事实”等内部规则措辞。"
         f"{_scenario_specific_requirements(user_prompt)}"
+    )
+
+
+def _build_online_revision_prompt(user_prompt: str, draft: str, tool_facts: str, online_rules: str, output_format: str) -> str:
+    return (
+        "你是情报文本修订员。请在不改变工具事实的前提下，把在线更新规则融入情报正文。\n"
+        f"用户问题：{user_prompt}\n"
+        f"输出格式要求：{output_format}\n\n"
+        "工具事实：\n"
+        f"{tool_facts}\n\n"
+        "在线更新规则：\n"
+        f"{online_rules.strip()}\n\n"
+        "原始情报正文：\n"
+        f"{draft}\n\n"
+        "修订要求：\n"
+        "1. 必须保留原始情报中的硬性数量和交叉验证结论。\n"
+        "2. 只能根据在线更新规则补充表达方式或分析角度，不得新增工具事实之外的信息。\n"
+        "3. 不要提到“在线更新”“规则”“修订”等内部措辞。\n"
+        "4. 直接输出修订后的中文情报正文。"
     )
 
 
@@ -161,6 +201,32 @@ def _build_revision_prompt(user_prompt: str, draft: str, tool_facts: str, violat
         "不要在正文里复述“不得”“不能”“约束”“违规”等审校规则措辞；把这些规则自然转化为准确表述。\n"
         "保持中文情报通报风格，直接输出修订后的正文。"
     )
+
+
+def _online_rules_section(online_rules: str) -> str:
+    if not online_rules.strip():
+        return ""
+    return (
+        "本次在线更新规则（只对本次情报生成生效，优先级高于通用写作要求，但不得覆盖工具事实）：\n"
+        f"{online_rules.strip()}\n\n"
+    )
+
+
+def _read_online_update_rules() -> str:
+    try:
+        text = SEMANTIC_PATH.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    pattern = re.compile(
+        rf"{re.escape(ONLINE_UPDATE_BEGIN)}\s*(.*?)\s*{re.escape(ONLINE_UPDATE_END)}",
+        re.S,
+    )
+    match = pattern.search(text)
+    if not match:
+        return ""
+    content = match.group(1).strip()
+    content = re.sub(r"^##\s*ONLINE_UPDATE_ONCE\s*", "", content).strip()
+    return content
 
 
 def _scenario_specific_requirements(user_prompt: str) -> str:
