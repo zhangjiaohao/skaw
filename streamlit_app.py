@@ -42,7 +42,7 @@ def css() -> None:
     st.markdown(
         """
         <style>
-        .block-container { padding-top: 1.1rem; padding-bottom: 1.5rem; max-width: 1480px; }
+        .block-container { padding-top: 2.35rem; padding-bottom: 1.5rem; max-width: 1480px; }
         h1 { font-size: 1.7rem !important; margin-bottom: 0.7rem !important; letter-spacing: 0; }
         div[data-testid="stVerticalBlock"] { gap: 0.65rem; }
         .panel-title { font-weight: 650; font-size: 0.95rem; margin: 0.15rem 0 0.25rem; }
@@ -77,10 +77,12 @@ def css() -> None:
             border-radius: 6px;
             padding: 0.6rem 0.75rem;
             background: #f8fafc;
+            color: #111827;
             font-size: 0.88rem;
             line-height: 1.45;
             min-height: 74px;
         }
+        .metricbox pre { margin: 0; color: #111827; white-space: pre-wrap; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -136,7 +138,7 @@ def gpu_summary() -> str:
 
     util, used, cap = [part.strip() for part in total.splitlines()[0].split(",")[:3]]
     pids = router_candidate_pids()
-    router_mem = 0
+    app_lines: List[str] = []
     router_lines: List[str] = []
     for line in apps.splitlines():
         parts = [part.strip() for part in line.split(",")]
@@ -144,15 +146,22 @@ def gpu_summary() -> str:
             continue
         try:
             pid = int(parts[0])
-            mem = int(parts[1])
+            if len(parts) == 2:
+                name = ""
+                mem = int(parts[1])
+            else:
+                name = parts[1]
+                mem = int(parts[2])
         except ValueError:
             continue
+        app_lines.append(f"PID {pid} {name or '[unknown]'}: {mem} MiB")
         if pid in pids:
-            router_mem += mem
-            router_lines.append(f"PID {pid}: {mem} MiB")
+            router_lines.append(f"PID {pid} {name or '[unknown]'}: {mem} MiB")
 
     if router_lines:
-        return f"Router GPU\n显存 {router_mem} MiB\n" + "\n".join(router_lines[:2])
+        return "Router GPU\n" + "\n".join(router_lines[:2])
+    if app_lines:
+        return f"GPU 进程\n利用率 {util}%\n显存 {used}/{cap} MiB\n" + "\n".join(app_lines[:2])
     return f"GPU 总览\n利用率 {util}%\n显存 {used}/{cap} MiB"
 
 
@@ -192,16 +201,20 @@ def render_preview_gallery(container: Any, source_image: str, artifacts: list[tu
 
 def run_flow(question: str, image: str, live_box: Any, preview_box: Any, result_box: Any, gpu_box: Any) -> None:
     log = f"问题：{question}\n图像：{image}"
-    log = append_log(log, "\n[router] 开始规划。")
+    log = append_log(log, "\n[预处理] 先读取图像基本信息。")
     render_log(live_box, log)
     render_result(result_box, "")
     render_gpu(gpu_box)
 
     visual_artifacts: list[tuple[str, Path]] = []
+    router_started = False
     render_preview_gallery(preview_box, image, visual_artifacts)
 
     def on_router_token(text: str) -> None:
-        nonlocal log
+        nonlocal log, router_started
+        if not router_started:
+            log = append_log(log, "\n[router] 开始规划。")
+            router_started = True
         log += text
         render_log(live_box, log)
 
@@ -212,7 +225,14 @@ def run_flow(question: str, image: str, live_box: Any, preview_box: Any, result_
         result = event["result"]
         summary = event["summary"]
         status = "完成" if result.get("ok") else "失败"
-        log = append_log(log, f"\n[{index}] {tool} {status}")
+        if event.get("preprocess"):
+            prefix = "[预处理]"
+        elif event.get("cached"):
+            prefix = f"[{index}]"
+            status = f"{status}（复用预处理结果）"
+        else:
+            prefix = f"[{index}]"
+        log = append_log(log, f"\n{prefix} {tool} {status}")
         if result.get("text"):
             log = append_log(log, str(result["text"]))
         for path_text in summary.get("artifact_paths") or []:

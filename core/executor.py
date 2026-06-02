@@ -48,16 +48,39 @@ class ToolExecutor:
         self.registry = registry or SkillRegistry()
         self.models = models
 
-    def execute(self, plan: Mapping[str, Any], *, input_image: str) -> Dict[str, Any]:
+    def execute(
+        self,
+        plan: Mapping[str, Any],
+        *,
+        input_image: str,
+        initial_results: Mapping[str, ToolResult] | None = None,
+        initial_text_context: List[str] | None = None,
+    ) -> Dict[str, Any]:
         context = None
-        for event in self.execute_iter(plan, input_image=input_image):
+        for event in self.execute_iter(
+            plan,
+            input_image=input_image,
+            initial_results=initial_results,
+            initial_text_context=initial_text_context,
+        ):
             context = event["context"]
         if context is None:
             return ExecutionContext(input_image=input_image).as_public_dict()
         return context
 
-    def execute_iter(self, plan: Mapping[str, Any], *, input_image: str) -> Iterator[Dict[str, Any]]:
-        context = ExecutionContext(input_image=input_image)
+    def execute_iter(
+        self,
+        plan: Mapping[str, Any],
+        *,
+        input_image: str,
+        initial_results: Mapping[str, ToolResult] | None = None,
+        initial_text_context: List[str] | None = None,
+    ) -> Iterator[Dict[str, Any]]:
+        context = ExecutionContext(
+            input_image=input_image,
+            results=dict(initial_results or {}),
+            text_context=list(initial_text_context or []),
+        )
         calls = plan.get("c")
         if not isinstance(calls, list):
             raise ValueError('plan must contain a list field named "c"')
@@ -65,9 +88,13 @@ class ToolExecutor:
         for index, call in enumerate(calls):
             tool_name, raw_args = self._parse_call(call, index)
             args = self._resolve_value(raw_args, context)
-            result = self._run_tool(tool_name, args, context)
-            context.results[tool_name] = result
-            if result.get("text"):
+            cached = tool_name in context.results
+            if cached:
+                result = context.results[tool_name]
+            else:
+                result = self._run_tool(tool_name, args, context)
+                context.results[tool_name] = result
+            if not cached and result.get("text"):
                 context.text_context.append(f"[{tool_name}] {result['text']}")
             public_context = context.as_public_dict()
             yield {
@@ -76,6 +103,7 @@ class ToolExecutor:
                 "args": args,
                 "result": result,
                 "context": public_context,
+                "cached": cached,
             }
             if not result.get("ok"):
                 break

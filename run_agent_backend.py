@@ -105,11 +105,18 @@ def default_image_for(question: str, image: str | None = None) -> str:
     return DEMO_IMAGES.get(question.strip(), "")
 
 
-def build_prompt(registry: SkillRegistry, question: str, image_path: str) -> str:
+def build_prompt(
+    registry: SkillRegistry,
+    question: str,
+    image_path: str,
+    image_info: Mapping[str, Any] | None = None,
+) -> str:
     question = question.strip()
     runtime_sections = [
         f"用户任务：{question}",
         f"输入图像：{image_path}",
+        "预先图像信息：",
+        json.dumps(image_info or {}, ensure_ascii=False, indent=2),
         "运行时状态：未收到错误注入、显存不足或突发程序调用信息；请按正常流程规划。",
         (
             "执行参数约定：最终 JSON 必须使用 {\"c\": [[工具名, 参数对象], ...]}。"
@@ -136,10 +143,11 @@ def plan_with_router(
     question: str,
     image_path: str,
     *,
+    image_info: Mapping[str, Any] | None = None,
     on_token: Callable[[str], None] | None = None,
 ) -> Dict[str, Any]:
     registry = SkillRegistry(SKILLS_DIR)
-    prompt = build_prompt(registry, question, image_path)
+    prompt = build_prompt(registry, question, image_path, image_info=image_info)
     router = RouterClient(api_url=ROUTER_API_URL, model=ROUTER_MODEL)
     raw_parts: list[str] = []
     for event in router.stream_text(prompt, max_tokens=4096, temperature=0.2):
@@ -319,14 +327,46 @@ def run_agent(
         raise FileNotFoundError(f"image not found: {image_path}")
 
     start = time.perf_counter()
-    plan_info = plan_with_router(question, image_path, on_token=on_router_token)
+    pre_context = run_pre_image_info(image_path)
+    pre_result = pre_context["results"]["image_info_analyzer"]
+    if on_step:
+        on_step(
+            {
+                "index": 0,
+                "tool": "image_info_analyzer",
+                "args": {"image": image_path},
+                "result": pre_result,
+                "context": pre_context,
+                "summary": summarize_result("image_info_analyzer", pre_result),
+                "preprocess": True,
+                "cached": False,
+            }
+        )
+
+    plan_info = plan_with_router(
+        question,
+        image_path,
+        image_info=pre_result,
+        on_token=on_router_token,
+    )
     plan = plan_info["normalized_plan"]
 
     executor = ToolExecutor(models=DEFAULT_MODEL_POOL)
-    context: Dict[str, Any] = {"input": image_path, "results": {}, "text_context": ""}
+    initial_results = {"image_info_analyzer": pre_result}
+    initial_text_context = [f"[image_info_analyzer] {pre_result['text']}"] if pre_result.get("text") else []
+    context: Dict[str, Any] = {
+        "input": image_path,
+        "results": initial_results,
+        "text_context": "\n".join(initial_text_context),
+    }
     step_summaries: list[Dict[str, Any]] = []
 
-    for event in executor.execute_iter(plan, input_image=image_path):
+    for event in executor.execute_iter(
+        plan,
+        input_image=image_path,
+        initial_results=initial_results,
+        initial_text_context=initial_text_context,
+    ):
         context = event["context"]
         tool = str(event["tool"])
         result = event["result"]
@@ -361,6 +401,15 @@ def run_agent(
     output_path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     record["output_path"] = str(output_path)
     return record
+
+
+def run_pre_image_info(image_path: str) -> Dict[str, Any]:
+    executor = ToolExecutor(models=DEFAULT_MODEL_POOL)
+    context = executor.execute({"c": [["image_info_analyzer", {"image": "$input"}]]}, input_image=image_path)
+    result = context["results"].get("image_info_analyzer")
+    if not result or not result.get("ok"):
+        raise RuntimeError(f"image_info_analyzer failed before planning: {result.get('error') if result else 'no result'}")
+    return context
 
 
 def slug(text: str) -> str:
