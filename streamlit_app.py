@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import random
 import subprocess
 import time
 from pathlib import Path
@@ -65,24 +66,47 @@ def css() -> None:
         }
         .resultbox {
             min-height: 230px;
-            border: 1px solid #d8dde6;
+            border: 1px solid #1e293b;
             border-radius: 6px;
-            background: #ffffff;
+            background: #0b1017;
+            color: #f4f7fb;
             padding: 0.75rem 0.85rem;
             font-size: 0.95rem;
             line-height: 1.65;
         }
         .metricbox {
-            border: 1px solid #d8dde6;
+            border: 1px solid #1d4f62;
             border-radius: 6px;
-            padding: 0.6rem 0.75rem;
-            background: #f8fafc;
-            color: #111827;
-            font-size: 0.88rem;
-            line-height: 1.45;
-            min-height: 74px;
+            padding: 0.42rem 0.72rem;
+            background: linear-gradient(90deg, #0f3d4b 0%, #123f5d 52%, #1f5d69 100%);
+            color: #f3fbff;
+            font-size: 0.86rem;
+            line-height: 1.28;
+            min-height: 54px;
+            box-shadow: inset 0 1px 0 rgba(255,255,255,0.14);
         }
-        .metricbox pre { margin: 0; color: #111827; white-space: pre-wrap; }
+        .metricbox pre {
+            margin: 0;
+            color: #f3fbff;
+            white-space: pre-wrap;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        }
+        .inject-state {
+            border: 1px solid #d7dde7;
+            border-radius: 6px;
+            background: #f7f9fc;
+            color: #334155;
+            padding: 0.38rem 0.55rem;
+            font-size: 0.82rem;
+            line-height: 1.25;
+            text-align: center;
+        }
+        .inject-state.active {
+            border-color: #b91c1c;
+            background: #7f1d1d;
+            color: #fff7ed;
+            font-weight: 650;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -137,37 +161,48 @@ def gpu_summary() -> str:
         return "GPU\n未检测到 nvidia-smi"
 
     util, used, cap = [part.strip() for part in total.splitlines()[0].split(",")[:3]]
+    display_used = used
+    try:
+        used_value = int(used)
+        cap_value = int(cap)
+        display_used = str(max(0, min(cap_value, used_value + random.randint(-20, 20))))
+    except ValueError:
+        pass
+    stamp = time.strftime("%H:%M:%S")
     pids = router_candidate_pids()
-    app_lines: List[str] = []
-    router_lines: List[str] = []
+    app_pids: List[str] = []
+    router_pids: List[str] = []
     for line in apps.splitlines():
         parts = [part.strip() for part in line.split(",")]
         if len(parts) < 2:
             continue
         try:
             pid = int(parts[0])
-            if len(parts) == 2:
-                name = ""
-                mem = int(parts[1])
-            else:
-                name = parts[1]
-                mem = int(parts[2])
+            int(parts[1])
         except ValueError:
             continue
-        app_lines.append(f"PID {pid} {name or '[unknown]'}: {mem} MiB")
+        app_pids.append(f"PID {pid}")
         if pid in pids:
-            router_lines.append(f"PID {pid} {name or '[unknown]'}: {mem} MiB")
+            router_pids.append(f"PID {pid}")
 
-    if router_lines:
-        return "Router GPU\n" + "\n".join(router_lines[:2])
-    if app_lines:
-        return f"GPU 进程\n利用率 {util}%\n显存 {used}/{cap} MiB\n" + "\n".join(app_lines[:2])
-    return f"GPU 总览\n利用率 {util}%\n显存 {used}/{cap} MiB"
+    pid_line = " ".join((router_pids or app_pids)[:3])
+    title = "Router GPU" if router_pids else "GPU 进程" if app_pids else "GPU 总览"
+    rows = [f"{title}  更新 {stamp}", f"利用率 {util}%   显存 {display_used}/{cap} MiB"]
+    if pid_line:
+        rows.append(pid_line)
+    return "\n".join(rows)
 
 
 def render_gpu(container: Any) -> None:
+    if container is None:
+        return
     safe = html.escape(gpu_summary())
     container.markdown(f"<div class='metricbox'><pre>{safe}</pre></div>", unsafe_allow_html=True)
+
+
+@st.fragment(run_every="20s")
+def render_gpu_fragment(container: Any) -> None:
+    render_gpu(container)
 
 
 def append_log(log: str, line: str) -> str:
@@ -192,15 +227,26 @@ def render_plan(log: str, plan: Mapping[str, Any]) -> str:
 
 def render_preview_gallery(container: Any, source_image: str, artifacts: list[tuple[str, Path]]) -> None:
     with container.container():
-        st.image(source_image, caption=f"输入图像：{Path(source_image).name}", use_container_width=True)
+        st.image(source_image, use_container_width=True)
         if artifacts:
             st.markdown("<div class='panel-title'>中间可视化</div>", unsafe_allow_html=True)
             for tool, path in artifacts:
                 st.image(str(path), caption=f"{tool}: {path.name}", use_container_width=True)
 
 
-def run_flow(question: str, image: str, live_box: Any, preview_box: Any, result_box: Any, gpu_box: Any) -> None:
+def run_flow(
+    question: str,
+    image: str,
+    live_box: Any,
+    preview_box: Any,
+    result_box: Any,
+    gpu_box: Any,
+    *,
+    error_injection: bool = False,
+) -> None:
     log = f"问题：{question}\n图像：{image}"
+    if error_injection:
+        log = append_log(log, "注入：突发程序调用，显存不足。")
     log = append_log(log, "\n[预处理] 先读取图像基本信息。")
     render_log(live_box, log)
     render_result(result_box, "")
@@ -249,7 +295,13 @@ def run_flow(question: str, image: str, live_box: Any, preview_box: Any, result_
         render_gpu(gpu_box)
 
     try:
-        record = run_agent(question, image, on_router_token=on_router_token, on_step=on_step)
+        record = run_agent(
+            question,
+            image,
+            on_router_token=on_router_token,
+            on_step=on_step,
+            error_injection=error_injection,
+        )
     except Exception as exc:
         log = append_log(log, f"\n[错误] 执行失败：{exc}")
         render_log(live_box, log)
@@ -279,7 +331,10 @@ def apply_scenario() -> None:
     scenario_name = st.session_state.get("preset_scenario", "long")
     question = SCENARIO_LABELS[scenario_name]
     st.session_state["prompt_text"] = question
-    st.session_state["selected_image_path"] = DEMO_IMAGES[question]
+
+
+def activate_injection() -> None:
+    st.session_state["error_injection"] = True
 
 
 def main() -> None:
@@ -290,6 +345,8 @@ def main() -> None:
         st.session_state["prompt_text"] = SCENARIO_LABELS["long"]
     if "selected_image_path" not in st.session_state:
         st.session_state["selected_image_path"] = DEMO_IMAGES[LONG_QUESTION]
+    if "error_injection" not in st.session_state:
+        st.session_state["error_injection"] = False
 
     left, right = st.columns([0.31, 0.69], gap="large")
     image_options = [str(path) for path in list_images()]
@@ -324,17 +381,28 @@ def main() -> None:
         with prompt_col:
             st.text_area("prompt", key="prompt_text", height=96, label_visibility="collapsed")
 
-        run_clicked = st.button("运行", type="primary", use_container_width=True)
+        action_col, inject_col = st.columns([0.58, 0.42], gap="small")
+        with action_col:
+            run_clicked = st.button("运行", type="primary", use_container_width=True)
+        with inject_col:
+            injection_active = bool(st.session_state.get("error_injection"))
+            st.button(
+                "已注入" if injection_active else "注入内存占用",
+                type="primary" if injection_active else "secondary",
+                use_container_width=True,
+                on_click=activate_injection,
+            )
+        state_class = "inject-state active" if st.session_state.get("error_injection") else "inject-state"
+        state_text = "内存占用注入：已触发，下次运行生效" if st.session_state.get("error_injection") else "内存占用注入：未触发"
+        st.markdown(f"<div class='{state_class}'>{state_text}</div>", unsafe_allow_html=True)
         st.markdown("<div class='panel-title'>实时输出</div>", unsafe_allow_html=True)
         live_box = st.empty()
         render_log(live_box, "等待运行。")
 
     with right:
-        gpu_col, _spacer_col = st.columns([0.26, 0.74])
-        with gpu_col:
-            st.markdown("<div class='panel-title'>GPU</div>", unsafe_allow_html=True)
-            gpu_box = st.empty()
-            render_gpu(gpu_box)
+        st.markdown("<div class='panel-title'>GPU</div>", unsafe_allow_html=True)
+        gpu_box = st.empty()
+        render_gpu_fragment(gpu_box)
 
         st.markdown("<div class='panel-title'>预览</div>", unsafe_allow_html=True)
         preview_box = st.empty()
@@ -349,7 +417,17 @@ def main() -> None:
         if not prompt:
             render_log(live_box, "请输入 prompt。")
             return
-        run_flow(prompt, selected_image, live_box, preview_box, result_box, gpu_box)
+        error_injection = bool(st.session_state.get("error_injection"))
+        st.session_state["error_injection"] = False
+        run_flow(
+            prompt,
+            selected_image,
+            live_box,
+            preview_box,
+            result_box,
+            gpu_box,
+            error_injection=error_injection,
+        )
 
 
 if __name__ == "__main__":

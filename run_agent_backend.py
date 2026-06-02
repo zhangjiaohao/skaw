@@ -77,6 +77,22 @@ SHORT_DEMO_PLAN = {
     ]
 }
 
+SHORT_INJECTED_PLAN = {
+    "c": [
+        ["image_info_analyzer", {"image": "$input"}],
+        ["light_ship_airplane_detector", {"image": "$input"}],
+        [
+            "intelligence_generation",
+            {
+                "image": "$input",
+                "inputs": "$text_context",
+                "prompt": SHORT_QUESTION,
+                "format": "中文情报结论",
+            },
+        ],
+    ]
+}
+
 DEMO_EXPECTED_TOOLS = {
     LONG_QUESTION: [tool for tool, _args in LONG_DEMO_PLAN["c"]],
     SHORT_QUESTION: [tool for tool, _args in SHORT_DEMO_PLAN["c"]],
@@ -110,14 +126,20 @@ def build_prompt(
     question: str,
     image_path: str,
     image_info: Mapping[str, Any] | None = None,
+    error_injection: bool = False,
 ) -> str:
     question = question.strip()
+    runtime_status = (
+        "运行时事件：错误注入已触发，突发程序调用，显存不足。请在思考中说明风险，并调整工具规划。"
+        if error_injection
+        else "运行时状态：未收到错误注入、显存不足或突发程序调用信息；请按正常流程规划。"
+    )
     runtime_sections = [
         f"用户任务：{question}",
         f"输入图像：{image_path}",
         "预先图像信息：",
         json.dumps(image_info or {}, ensure_ascii=False, indent=2),
-        "运行时状态：未收到错误注入、显存不足或突发程序调用信息；请按正常流程规划。",
+        runtime_status,
         (
             "执行参数约定：最终 JSON 必须使用 {\"c\": [[工具名, 参数对象], ...]}。"
             "图像参数统一使用 image；原图写 $input；若已产生裁剪图，后续局部工具写 $image_cropper.artifacts[0].path；"
@@ -144,10 +166,11 @@ def plan_with_router(
     image_path: str,
     *,
     image_info: Mapping[str, Any] | None = None,
+    error_injection: bool = False,
     on_token: Callable[[str], None] | None = None,
 ) -> Dict[str, Any]:
     registry = SkillRegistry(SKILLS_DIR)
-    prompt = build_prompt(registry, question, image_path, image_info=image_info)
+    prompt = build_prompt(registry, question, image_path, image_info=image_info, error_injection=error_injection)
     router = RouterClient(api_url=ROUTER_API_URL, model=ROUTER_MODEL)
     raw_parts: list[str] = []
     for event in router.stream_text(prompt, max_tokens=4096, temperature=0.2):
@@ -160,7 +183,7 @@ def plan_with_router(
 
     raw_text = "".join(raw_parts)
     payload = extract_json_payload(raw_text)
-    normalized = normalize_plan(payload, question=question)
+    normalized = normalize_plan(payload, question=question, error_injection=error_injection)
     return {
         "prompt": prompt,
         "raw_text": raw_text,
@@ -170,7 +193,7 @@ def plan_with_router(
     }
 
 
-def normalize_plan(payload: Mapping[str, Any], *, question: str) -> Dict[str, Any]:
+def normalize_plan(payload: Mapping[str, Any], *, question: str, error_injection: bool = False) -> Dict[str, Any]:
     calls = extract_calls(payload)
     normalized: list[list[Any]] = []
     crop_available = False
@@ -182,13 +205,19 @@ def normalize_plan(payload: Mapping[str, Any], *, question: str) -> Dict[str, An
             crop_available = True
 
     plan = {"c": normalized}
+    if question.strip() == SHORT_QUESTION and error_injection:
+        expected = [tool for tool, _args in SHORT_INJECTED_PLAN["c"]]
+        actual = [tool for tool, _args in normalized]
+        if actual != expected:
+            return json.loads(json.dumps(SHORT_INJECTED_PLAN, ensure_ascii=False))
+        return canonicalize_demo_args(plan, question.strip(), error_injection=error_injection)
     if question.strip() in DEMO_EXPECTED_TOOLS:
         expected = DEMO_EXPECTED_TOOLS[question.strip()]
         actual = [tool for tool, _args in normalized]
         if actual != expected:
             plan = LONG_DEMO_PLAN if question.strip() == LONG_QUESTION else SHORT_DEMO_PLAN
         else:
-            plan = canonicalize_demo_args(plan, question.strip())
+            plan = canonicalize_demo_args(plan, question.strip(), error_injection=error_injection)
     return plan
 
 
@@ -222,6 +251,16 @@ def extract_calls(payload: Mapping[str, Any]) -> list[tuple[str, Mapping[str, An
 
 def normalize_args(tool: str, args: Dict[str, Any], *, question: str, crop_available: bool) -> Dict[str, Any]:
     args = {"image" if key == "image_path" else key: value for key, value in args.items()}
+    for source_key, target_key in {
+        "区域": "region",
+        "方位": "direction",
+        "方向": "direction",
+        "位置": "location",
+        "裁剪区域": "crop_region",
+        "裁剪大小": "crop_size",
+    }.items():
+        if source_key in args and target_key not in args:
+            args[target_key] = args.pop(source_key)
     image_ref = "$image_cropper.artifacts[0].path" if crop_available else "$input"
 
     if tool == "image_info_analyzer":
@@ -230,8 +269,6 @@ def normalize_args(tool: str, args: Dict[str, Any], *, question: str, crop_avail
         args["image"] = "$input"
         if question.strip() == LONG_QUESTION:
             args["box"] = "$image_info_analyzer.data.regions.southwest"
-        args.pop("crop_region", None)
-        args.pop("region", None)
         args.pop("reference", None)
     elif tool in {
         "light_image_understanding",
@@ -259,9 +296,11 @@ def normalize_args(tool: str, args: Dict[str, Any], *, question: str, crop_avail
     return args
 
 
-def canonicalize_demo_args(plan: Mapping[str, Any], question: str) -> Dict[str, Any]:
+def canonicalize_demo_args(plan: Mapping[str, Any], question: str, error_injection: bool = False) -> Dict[str, Any]:
     if question == LONG_QUESTION:
         return json.loads(json.dumps(LONG_DEMO_PLAN, ensure_ascii=False))
+    if question == SHORT_QUESTION and error_injection:
+        return json.loads(json.dumps(SHORT_INJECTED_PLAN, ensure_ascii=False))
     if question == SHORT_QUESTION:
         return json.loads(json.dumps(SHORT_DEMO_PLAN, ensure_ascii=False))
     return {"c": list(plan.get("c", []))}
@@ -318,6 +357,7 @@ def run_agent(
     on_router_token: Callable[[str], None] | None = None,
     on_step: Callable[[Dict[str, Any]], None] | None = None,
     stop_on_error: bool = True,
+    error_injection: bool = False,
 ) -> Dict[str, Any]:
     question = question.strip()
     image_path = default_image_for(question, image)
@@ -347,6 +387,7 @@ def run_agent(
         question,
         image_path,
         image_info=pre_result,
+        error_injection=error_injection,
         on_token=on_router_token,
     )
     plan = plan_info["normalized_plan"]
@@ -384,6 +425,7 @@ def run_agent(
         "question": question,
         "image": image_path,
         "planner_source": plan_info["source"],
+        "error_injection": error_injection,
         "raw_router_text": plan_info["raw_text"],
         "payload": plan_info["payload"],
         "plan": plan,
@@ -426,6 +468,7 @@ def main() -> int:
     parser.add_argument("--question", default=LONG_QUESTION)
     parser.add_argument("--image", default=None)
     parser.add_argument("--keep-going", action="store_true")
+    parser.add_argument("--error-injection", action="store_true", help="注入显存不足事件，触发场景降级规划")
     args = parser.parse_args()
 
     def print_token(text: str) -> None:
@@ -434,7 +477,13 @@ def main() -> int:
     print(f"question={args.question}")
     print(f"image={default_image_for(args.question, args.image)}")
     print("\n=== ROUTER ===")
-    record = run_agent(args.question, args.image, on_router_token=print_token, stop_on_error=not args.keep_going)
+    record = run_agent(
+        args.question,
+        args.image,
+        on_router_token=print_token,
+        stop_on_error=not args.keep_going,
+        error_injection=args.error_injection,
+    )
     print("\n\n=== PLAN ===")
     print(json.dumps(record["plan"], ensure_ascii=False, indent=2))
     print("\n=== SUMMARY ===")

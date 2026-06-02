@@ -73,7 +73,7 @@ def _select_crop_box(
     args: Mapping[str, Any],
     context: Mapping[str, Any] | None,
 ) -> Tuple[List[int], str]:
-    direction = _direction(args.get("direction") or args.get("region") or args.get("area"))
+    direction = _requested_direction(args)
     if raw_box is not None:
         focus_box = _normalize_box(raw_box, width, height)
         inferred_direction = direction or _direction_from_region_box(focus_box, width, height)
@@ -81,12 +81,17 @@ def _select_crop_box(
             return _anchored_crop(inferred_direction, width, height, crop_size), inferred_direction
         return _crop_around_box(focus_box, width, height, crop_size), "box_center"
 
+    if direction:
+        geobox = _box_from_geo_context(direction, context, width, height)
+        if geobox is not None:
+            return _crop_around_box(geobox, width, height, crop_size), f"{direction}_geo"
+        return _anchored_crop(direction, width, height, crop_size), direction
+
     inferred = _infer_from_context(context, width, height, crop_size)
     if inferred is not None:
         return inferred
 
-    fallback = direction or "southwest"
-    return _anchored_crop(fallback, width, height, crop_size), fallback
+    return _anchored_crop("center", width, height, crop_size), "center"
 
 
 def _infer_from_context(context: Mapping[str, Any] | None, width: int, height: int, crop_size: int) -> Tuple[List[int], str] | None:
@@ -101,14 +106,46 @@ def _infer_from_context(context: Mapping[str, Any] | None, width: int, height: i
     if harbor_box is not None:
         return _crop_around_box(harbor_box, width, height, crop_size), "southwest_harbor"
 
-    info_result = results.get("image_info_analyzer") or {}
-    info_data = info_result.get("data") or {}
-    southwest = ((info_data.get("regions") or {}).get("southwest"))
-    if southwest is not None:
-        focus_box = _normalize_box(southwest, width, height)
-        direction = _direction_from_region_box(focus_box, width, height) or "southwest"
-        return _anchored_crop(direction, width, height, crop_size), direction
+    return None
 
+
+def _requested_direction(args: Mapping[str, Any]) -> str | None:
+    for key in (
+        "direction",
+        "region",
+        "area",
+        "location",
+        "position",
+        "corner",
+        "quadrant",
+        "crop_region",
+        "reference",
+    ):
+        direction = _direction(args.get(key))
+        if direction:
+            return direction
+    return None
+
+
+def _box_from_geo_context(
+    direction: str,
+    context: Mapping[str, Any] | None,
+    width: int,
+    height: int,
+) -> List[int] | None:
+    if not context:
+        return None
+    info_result = (context.get("results") or {}).get("image_info_analyzer") or {}
+    info_data = info_result.get("data") or {}
+    georef = info_data.get("georef") or info_data.get("geo") or info_data.get("gps") or {}
+    regions = info_data.get("regions") or {}
+
+    # image_info_analyzer currently exposes image-coordinate regions for non-GPS
+    # images. If a future georef provider adds matching directional regions, this
+    # branch will prefer those resolved coordinates before falling back to screen
+    # direction.
+    if georef and direction in regions:
+        return _normalize_box(regions[direction], width, height)
     return None
 
 
@@ -159,26 +196,64 @@ def _direction(value: Any) -> str | None:
     text = str(value).strip().lower()
     aliases = {
         "西南": "southwest",
+        "西南角": "southwest",
+        "西南部": "southwest",
         "左下": "southwest",
+        "左下角": "southwest",
         "sw": "southwest",
         "southwest": "southwest",
         "东南": "southeast",
+        "东南角": "southeast",
+        "东南部": "southeast",
         "右下": "southeast",
+        "右下角": "southeast",
         "se": "southeast",
         "southeast": "southeast",
         "西北": "northwest",
+        "西北角": "northwest",
+        "西北部": "northwest",
         "左上": "northwest",
+        "左上角": "northwest",
         "nw": "northwest",
         "northwest": "northwest",
         "东北": "northeast",
+        "东北角": "northeast",
+        "东北部": "northeast",
         "右上": "northeast",
+        "右上角": "northeast",
         "ne": "northeast",
         "northeast": "northeast",
+        "北": "north",
+        "北部": "north",
+        "上方": "north",
+        "上部": "north",
+        "north": "north",
+        "南": "south",
+        "南部": "south",
+        "下方": "south",
+        "下部": "south",
+        "south": "south",
+        "西": "west",
+        "西部": "west",
+        "左侧": "west",
+        "左边": "west",
+        "west": "west",
+        "东": "east",
+        "东部": "east",
+        "右侧": "east",
+        "右边": "east",
+        "east": "east",
         "中心": "center",
         "中央": "center",
+        "中部": "center",
         "center": "center",
     }
-    return aliases.get(text)
+    if text in aliases:
+        return aliases[text]
+    for key, direction in aliases.items():
+        if key and key in text:
+            return direction
+    return None
 
 
 def _direction_from_region_box(box: List[int], width: int, height: int) -> str | None:
@@ -207,6 +282,14 @@ def _anchored_crop(direction: str, width: int, height: int, crop_size: int) -> L
         x1, y1 = 0, 0
     elif direction == "northeast":
         x1, y1 = width - crop_w, 0
+    elif direction == "north":
+        x1, y1 = (width - crop_w) // 2, 0
+    elif direction == "south":
+        x1, y1 = (width - crop_w) // 2, height - crop_h
+    elif direction == "west":
+        x1, y1 = 0, (height - crop_h) // 2
+    elif direction == "east":
+        x1, y1 = width - crop_w, (height - crop_h) // 2
     else:
         x1 = (width - crop_w) // 2
         y1 = (height - crop_h) // 2
