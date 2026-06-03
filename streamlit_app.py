@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import base64
+import hashlib
 import json
 import random
 import re
@@ -13,7 +14,7 @@ from typing import Any, Dict, List, Mapping
 import psutil
 import streamlit as st
 
-from change_detection_backend import CHANGE_QUESTION, is_change_question, run_change_detection, scenario_for_image
+from change_detection_backend import CHANGE_QUESTION, CHANGE_SCENARIOS, is_change_question, run_change_detection, scenario_for_image
 from long_zs_test import extract_json_payload
 from run_agent_backend import (
     DEMO_IMAGES,
@@ -26,6 +27,7 @@ from run_agent_backend import (
 
 APP_TITLE = "分析智能体"
 IMAGE_ROOT = Path("/root/autodl-tmp/code/agent/test_imgs")
+UI_CACHE_DIR = Path("outputs/ui_cache")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 INTELLIGENCE_SEMANTIC_PATH = Path("/root/autodl-tmp/code/agent/skaw/skills/intelligence_generation/Semantic.md")
 ONLINE_UPDATE_BEGIN = "<!-- ONLINE_UPDATE_ONCE_BEGIN -->"
@@ -295,6 +297,58 @@ def css() -> None:
             white-space: pre-wrap;
             width: 100%;
         }
+        .change-grid {
+            height: calc(100vh - 1.5rem);
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            grid-template-rows: repeat(2, minmax(0, 1fr));
+            gap: 0.7rem;
+            overflow: hidden;
+        }
+        .change-cell {
+            min-height: 0;
+            border: 1px solid #263545;
+            border-radius: 6px;
+            background: #070b10;
+            padding: 0.55rem;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .change-cell-title {
+            height: 20px;
+            line-height: 20px;
+            color: #d9e6f5;
+            font-size: 0.82rem;
+            font-weight: 650;
+            margin-bottom: 0.35rem;
+        }
+        .change-cell-body {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            color: #8fa3b8;
+            font-size: 0.84rem;
+            line-height: 1.55;
+        }
+        .change-cell-body img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            display: block;
+        }
+        .change-text {
+            width: 100%;
+            height: 100%;
+            overflow-y: auto;
+            color: #f4f7fb;
+            white-space: pre-wrap;
+            text-align: left;
+        }
         .empty-note {
             color: #8fa3b8;
             font-size: 0.84rem;
@@ -432,81 +486,80 @@ def tools_from_router_text(text: str) -> list[str]:
 
 
 def image_data_uri(path: Path) -> str | None:
-    suffix = path.suffix.lower().lstrip(".")
-    mime = "jpeg" if suffix in {"jpg", "jpeg"} else suffix
-    if mime not in {"jpeg", "png", "webp", "bmp", "gif"}:
+    display_path = cached_display_image(path)
+    if display_path is None:
         return None
     try:
-        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        encoded = base64.b64encode(display_path.read_bytes()).decode("ascii")
     except OSError:
         return None
-    return f"data:image/{mime};base64,{encoded}"
+    return f"data:image/jpeg;base64,{encoded}"
 
 
-def change_view_items(image: str, result: Mapping[str, Any] | None = None, final_text: str = "") -> list[dict[str, str]]:
+def cached_display_image(path: Path, max_side: int = 1100) -> Path | None:
+    if not path.exists():
+        return None
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key_text = f"{path.resolve()}:{stat.st_size}:{int(stat.st_mtime)}:{max_side}"
+    digest = hashlib.sha1(key_text.encode("utf-8")).hexdigest()[:16]
+    target = UI_CACHE_DIR / f"{path.stem}_{digest}.jpg"
+    if target.exists():
+        return target
+    try:
+        from PIL import Image, ImageOps
+
+        UI_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        with Image.open(path) as image:
+            image = ImageOps.exif_transpose(image)
+            image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            if image.mode not in {"RGB", "L"}:
+                image = image.convert("RGB")
+            image.save(target, format="JPEG", quality=82, optimize=True)
+    except Exception:
+        return path if path.suffix.lower() in {".jpg", ".jpeg"} and stat.st_size < 900_000 else None
+    return target
+
+
+def change_grid_items(image: str, result: Mapping[str, Any] | None = None, final_text: str = "") -> list[dict[str, str]]:
     scenario = scenario_for_image(image)
     before = str(scenario["before"]) if scenario else image
     after = str(scenario["after"]) if scenario else image
     artifacts = {str(item.get("role")): str(item.get("path")) for item in (result or {}).get("artifacts") or [] if item.get("path")}
     return [
-        {"key": "before_original", "label": "前时相原图", "type": "image", "path": before},
-        {"key": "after_original", "label": "后时相原图", "type": "image", "path": after},
-        {
-            "key": "before_segmentation",
-            "label": "前时相分割图",
-            "type": "image",
-            "path": artifacts.get("before_segmentation", ""),
-        },
-        {
-            "key": "after_segmentation",
-            "label": "后时相分割图",
-            "type": "image",
-            "path": artifacts.get("after_segmentation", ""),
-        },
-        {"key": "change_detection", "label": "变化图", "type": "image", "path": artifacts.get("change_detection", "")},
-        {"key": "conclusion", "label": "文字结论", "type": "text", "text": final_text},
+        {"title": "前时相原图", "kind": "image", "path": before},
+        {"title": "后时相原图", "kind": "image", "path": after},
+        {"title": "前时相分割图", "kind": "image", "path": artifacts.get("before_segmentation", "")},
+        {"title": "后时相分割图", "kind": "image", "path": artifacts.get("after_segmentation", "")},
+        {"title": "变化图", "kind": "image", "path": artifacts.get("change_detection", "")},
+        {"title": "文字结论", "kind": "text", "text": final_text},
     ]
 
 
-def render_change_choice_buttons(container: Any, items: list[dict[str, str]]) -> None:
-    generation = int(st.session_state.get("dashboard_change_generation", 0))
-    with container.container():
-        cols = st.columns(3, gap="small")
-        for index, item in enumerate(items):
-            has_content = bool(item.get("text") if item.get("type") == "text" else item.get("path"))
-            with cols[index % 3]:
-                if st.button(
-                    item["label"],
-                    key=f"change_view_{generation}_{item['key']}",
-                    use_container_width=True,
-                    disabled=not has_content,
-                ):
-                    st.session_state["dashboard_change_selected"] = item["key"]
-
-
-def render_change_focus_view(container: Any, items: list[dict[str, str]], selected_key: str | None) -> None:
-    selected = next((item for item in items if item["key"] == selected_key), None)
-    if selected is None or not (selected.get("text") or selected.get("path")):
-        selected = next((item for item in items if item.get("path") or item.get("text")), None)
-
-    with container.container():
-        st.markdown("<div class='panel-title'>图像展示区</div>", unsafe_allow_html=True)
-        if not selected:
-            st.markdown("<div class='preview-frame'><div class='empty-note'>等待变化检测结果。</div></div>", unsafe_allow_html=True)
-            return
-        if selected.get("type") == "text":
-            st.markdown(
-                f"<div class='preview-frame'><div class='preview-text'>{html.escape(selected.get('text') or '')}</div></div>",
-                unsafe_allow_html=True,
-            )
-            return
-        path = Path(selected.get("path") or "")
-        uri = image_data_uri(path) if path.exists() else None
-        if uri:
-            caption = html.escape(selected["label"])
-            st.markdown(f"<div class='preview-frame'><img src='{uri}' alt='{caption}' title='{caption}'></div>", unsafe_allow_html=True)
+def render_change_grid(container: Any, image: str, result: Mapping[str, Any] | None = None, final_text: str = "") -> None:
+    cells = []
+    for item in change_grid_items(image, result, final_text):
+        title = html.escape(item["title"])
+        if item["kind"] == "text":
+            text = html.escape(item.get("text") or "等待变化检测结论。")
+            body = f"<div class='change-text'>{text}</div>"
         else:
-            st.markdown("<div class='preview-frame'><div class='empty-note'>该结果尚未生成。</div></div>", unsafe_allow_html=True)
+            path_text = item.get("path") or ""
+            path = Path(path_text)
+            uri = image_data_uri(path) if path.exists() else None
+            if uri:
+                body = f"<img src='{uri}' alt='{title}' title='{title}'>"
+            else:
+                body = "等待生成。"
+        cells.append(
+            "<div class='change-cell'>"
+            f"<div class='change-cell-title'>{title}</div>"
+            f"<div class='change-cell-body'>{body}</div>"
+            "</div>"
+        )
+    container.markdown(f"<div class='change-grid'>{''.join(cells)}</div>", unsafe_allow_html=True)
 
 
 def render_step_panel(container: Any, lines: list[str]) -> None:
@@ -584,6 +637,7 @@ def run_nvidia_smi(args: List[str]) -> str:
         return ""
 
 
+@st.cache_data(ttl=5, show_spinner=False)
 def gpu_summary() -> str:
     total = run_nvidia_smi(
         [
@@ -878,36 +932,12 @@ def run_change_flow(
     tool_choice_box: Any,
     step_box: Any,
 ) -> None:
-    tools = ["change_detection"]
-    statuses = {"change_detection": "pending"}
-    step_lines: list[str] = []
-    tool_results: dict[str, Mapping[str, Any]] = {}
-    latest_tool: str | None = None
-    change_result: Mapping[str, Any] | None = None
-    final_text = ""
-
-    def sync_dashboard(selected_tool: str | None = None) -> None:
-        items = change_view_items(image, change_result, final_text)
-        if not st.session_state.get("dashboard_change_selected"):
-            st.session_state["dashboard_change_selected"] = "before_original"
-        st.session_state["dashboard_change_mode"] = True
-        st.session_state["dashboard_change_items"] = items
-        st.session_state["dashboard_tools"] = tools
-        st.session_state["dashboard_statuses"] = statuses
-        st.session_state["dashboard_step_lines"] = step_lines
-        st.session_state["dashboard_tool_results"] = tool_results
-        st.session_state["dashboard_latest_tool"] = latest_tool
-        render_tool_panel(tool_box, tools, statuses)
-        render_change_choice_buttons(tool_choice_box, items)
-        render_step_panel(step_box, step_lines)
-        render_change_focus_view(preview_box, items, st.session_state.get("dashboard_change_selected"))
-
     log = f"问题：{CHANGE_QUESTION}\n图像：{image}\n"
     visual_artifacts: list[tuple[str, Path]] = []
+    change_result: Mapping[str, Any] | None = None
     render_live_log(live_box, log)
     render_result(result_box, "")
-    render_gpu(gpu_box)
-    sync_dashboard()
+    render_change_grid(preview_box, image)
 
     def on_token(text: str) -> None:
         nonlocal log
@@ -915,11 +945,9 @@ def run_change_flow(
         render_live_log(live_box, log)
 
     def on_step(event: Dict[str, Any]) -> None:
-        nonlocal log, visual_artifacts, latest_tool, change_result
+        nonlocal log, visual_artifacts, change_result
         result = event["result"]
         summary = event["summary"]
-        statuses["change_detection"] = "running"
-        render_tool_panel(tool_box, tools, statuses)
         status = "完成" if result.get("ok") else "失败"
         log = append_log(log, f"\n[变化检测工具] {status}")
         if result.get("text"):
@@ -931,14 +959,10 @@ def run_change_flow(
                 visual_artifacts.append(("change_detection", path))
         if result.get("error"):
             log = append_log(log, f"错误：{result['error']}")
-        tool_results["change_detection"] = result
         change_result = result
-        statuses["change_detection"] = "completed" if result.get("ok") else "failed"
-        latest_tool = "change_detection"
-        step_lines.append(summarize_step("change_detection", result, summary))
+        st.session_state["change_detection_result"] = result
         render_live_log(live_box, log)
-        sync_dashboard()
-        render_gpu(gpu_box)
+        render_change_grid(preview_box, image, change_result)
 
     try:
         record = run_change_detection(image, on_token=on_token, on_step=on_step)
@@ -946,27 +970,39 @@ def run_change_flow(
         log = append_log(log, f"\n[错误] 变化检测失败：{exc}")
         render_live_log(live_box, log)
         render_result(result_box, "变化检测失败。")
-        statuses["change_detection"] = "failed"
-        step_lines.append(f"变化检测失败：{exc}")
-        sync_dashboard()
         return
 
-    final_text = str(record.get("final_text") or "未生成最终结果。")
     log = append_log(log, "\n[执行完成]")
     log = append_log(log, f"场景：{record['scenario']}")
     log = append_log(log, f"记录：{record['output_path']}")
     log = append_log(log, f"耗时：{record['elapsed_seconds']:.3f} 秒")
     log = append_log(log, f"状态：{'通过' if record['ok'] else '未通过'}")
     render_live_log(live_box, log)
-    render_result(result_box, final_text)
-    sync_dashboard()
-    render_gpu(gpu_box)
+    render_result(result_box, record.get("final_text") or "未生成最终结果。")
+    st.session_state["change_detection_result"] = change_result
+    st.session_state["change_detection_final_text"] = record.get("final_text") or "未生成最终结果。"
+    render_change_grid(preview_box, image, change_result, record.get("final_text") or "未生成最终结果。")
 
 
 def apply_scenario() -> None:
     scenario_name = st.session_state.get("preset_scenario", "long")
     question = SCENARIO_LABELS[scenario_name]
     st.session_state["prompt_text"] = question
+
+
+def enter_change_scenario() -> None:
+    st.session_state["prompt_text"] = CHANGE_QUESTION
+    scenario = CHANGE_SCENARIOS.get("air") or next(iter(CHANGE_SCENARIOS.values()))
+    st.session_state["selected_image_path"] = str(scenario["after"])
+    st.session_state["dashboard_tools"] = []
+    st.session_state["dashboard_statuses"] = {}
+    st.session_state["dashboard_step_lines"] = []
+    st.session_state["dashboard_tool_results"] = {}
+    st.session_state["dashboard_latest_tool"] = None
+    st.session_state["dashboard_selected_tool"] = None
+    st.session_state["dashboard_tool_choice_signature"] = ""
+    st.session_state["change_detection_result"] = None
+    st.session_state["change_detection_final_text"] = ""
 
 
 def activate_injection() -> None:
@@ -1029,15 +1065,10 @@ def main() -> None:
         st.session_state["dashboard_tool_choice_signature"] = ""
     if "dashboard_tool_generation" not in st.session_state:
         st.session_state["dashboard_tool_generation"] = 0
-    if "dashboard_change_mode" not in st.session_state:
-        st.session_state["dashboard_change_mode"] = False
-    if "dashboard_change_items" not in st.session_state:
-        st.session_state["dashboard_change_items"] = []
-    if "dashboard_change_selected" not in st.session_state:
-        st.session_state["dashboard_change_selected"] = None
-    if "dashboard_change_generation" not in st.session_state:
-        st.session_state["dashboard_change_generation"] = 0
-
+    if "change_detection_result" not in st.session_state:
+        st.session_state["change_detection_result"] = None
+    if "change_detection_final_text" not in st.session_state:
+        st.session_state["change_detection_final_text"] = ""
     left, right = st.columns([0.28, 0.72], gap="small")
     image_options = [str(path) for path in list_images()]
     if st.session_state["selected_image_path"] not in image_options:
@@ -1062,7 +1093,7 @@ def main() -> None:
         with preset_col:
             st.selectbox(
                 "预设",
-                ["long", "short", "change"],
+                ["long", "short"],
                 format_func=lambda name: SCENARIO_LABELS[name],
                 label_visibility="collapsed",
                 key="preset_scenario",
@@ -1071,7 +1102,9 @@ def main() -> None:
         with prompt_col:
             st.text_area("prompt", key="prompt_text", height=96, label_visibility="collapsed")
 
-        action_col, inject_col = st.columns([0.58, 0.42], gap="small")
+        scene_col, action_col, inject_col = st.columns([0.32, 0.36, 0.32], gap="small")
+        with scene_col:
+            st.button("进入变检", use_container_width=True, on_click=enter_change_scenario)
         with action_col:
             run_clicked = st.button("运行", type="primary", use_container_width=True)
         with inject_col:
@@ -1091,35 +1124,39 @@ def main() -> None:
         render_log(live_box, str(st.session_state.get("dashboard_live_log") or "等待运行。"))
 
     with right:
-        gpu_box = st.empty()
-        render_gpu_fragment(gpu_box)
-        st.markdown("<div class='after-gpu-gap'></div>", unsafe_allow_html=True)
-        st.markdown("<div class='right-divider'></div>", unsafe_allow_html=True)
-
-        tool_box = st.empty()
-        tool_choice_box = st.empty()
-        current_tools = list(st.session_state.get("dashboard_tools") or [])
-        render_tool_panel(tool_box, current_tools, st.session_state.get("dashboard_statuses") or {})
-        if st.session_state.get("dashboard_change_mode"):
-            render_change_choice_buttons(tool_choice_box, list(st.session_state.get("dashboard_change_items") or []))
-        else:
-            render_tool_choice_buttons(tool_choice_box, current_tools, force=True)
-        st.markdown("<div class='right-divider'></div>", unsafe_allow_html=True)
-        st.markdown("<div class='bottom-spacer'></div>", unsafe_allow_html=True)
-
-        area_a, area_b = st.columns([0.4, 0.6], gap="small")
-        with area_a:
+        if is_change_question(str(st.session_state.get("prompt_text") or "")):
+            gpu_box = st.empty()
+            tool_box = st.empty()
+            tool_choice_box = st.empty()
             step_box = st.empty()
-            render_step_panel(step_box, list(st.session_state.get("dashboard_step_lines") or []))
-        with area_b:
             preview_box = st.empty()
-            if st.session_state.get("dashboard_change_mode"):
-                render_change_focus_view(
-                    preview_box,
-                    list(st.session_state.get("dashboard_change_items") or []),
-                    st.session_state.get("dashboard_change_selected"),
-                )
-            else:
+            result_box = None
+            render_change_grid(
+                preview_box,
+                selected_image,
+                st.session_state.get("change_detection_result"),
+                str(st.session_state.get("change_detection_final_text") or ""),
+            )
+        else:
+            gpu_box = st.empty()
+            render_gpu_fragment(gpu_box)
+            st.markdown("<div class='after-gpu-gap'></div>", unsafe_allow_html=True)
+            st.markdown("<div class='right-divider'></div>", unsafe_allow_html=True)
+
+            tool_box = st.empty()
+            tool_choice_box = st.empty()
+            current_tools = list(st.session_state.get("dashboard_tools") or [])
+            render_tool_panel(tool_box, current_tools, st.session_state.get("dashboard_statuses") or {})
+            render_tool_choice_buttons(tool_choice_box, current_tools, force=True)
+            st.markdown("<div class='right-divider'></div>", unsafe_allow_html=True)
+            st.markdown("<div class='bottom-spacer'></div>", unsafe_allow_html=True)
+
+            area_a, area_b = st.columns([0.4, 0.6], gap="small")
+            with area_a:
+                step_box = st.empty()
+                render_step_panel(step_box, list(st.session_state.get("dashboard_step_lines") or []))
+            with area_b:
+                preview_box = st.empty()
                 render_focus_view(
                     preview_box,
                     selected_image,
@@ -1127,7 +1164,7 @@ def main() -> None:
                     st.session_state.get("dashboard_latest_tool"),
                     st.session_state.get("dashboard_selected_tool"),
                 )
-            result_box = None
+                result_box = None
 
     if run_clicked:
         prompt = str(st.session_state.get("prompt_text") or "").strip()
@@ -1137,7 +1174,6 @@ def main() -> None:
         st.session_state["dashboard_tool_generation"] = int(st.session_state.get("dashboard_tool_generation", 0)) + 1
         st.session_state["dashboard_tool_choice_signature"] = ""
         st.session_state["dashboard_selected_tool"] = None
-        st.session_state["dashboard_change_selected"] = None
         online_update = str(st.session_state.get("online_update_pending_text") or "").strip()
         consumed_update = str(st.session_state.get("online_update_consumed_text") or "").strip()
         effective_online_update = online_update if online_update and online_update != consumed_update else ""
@@ -1148,15 +1184,8 @@ def main() -> None:
                 render_live_log(live_box, f"在线更新已写入情报生成工具，本次运行后自动恢复。\n规则：{effective_online_update}")
             if is_change_question(prompt):
                 st.session_state["error_injection"] = False
-                st.session_state["dashboard_change_generation"] = int(st.session_state.get("dashboard_change_generation", 0)) + 1
-                st.session_state["dashboard_change_mode"] = True
-                st.session_state["dashboard_change_items"] = change_view_items(selected_image)
-                st.session_state["dashboard_change_selected"] = "before_original"
                 run_change_flow(selected_image, live_box, preview_box, result_box, gpu_box, tool_box, tool_choice_box, step_box)
             else:
-                st.session_state["dashboard_change_mode"] = False
-                st.session_state["dashboard_change_items"] = []
-                st.session_state["dashboard_change_selected"] = None
                 error_injection = bool(st.session_state.get("error_injection"))
                 st.session_state["error_injection"] = False
                 run_flow(

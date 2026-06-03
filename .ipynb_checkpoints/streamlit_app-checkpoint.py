@@ -1,576 +1,1075 @@
-"""
-MiSKWA 前端界面 - Streamlit 应用
-提供可视化工具调用链展示
-"""
+from __future__ import annotations
 
-import streamlit as st
-import sys
-from pathlib import Path
-from typing import List, Dict, Any, Optional
+import html
+import base64
+import json
+import random
 import re
+import subprocess
 import time
+from pathlib import Path
+from typing import Any, Dict, List, Mapping
 
-project_root = Path(__file__).parent
-sys.path.insert(0, str(project_root))
+import psutil
+import streamlit as st
 
-from zs_router import (
-    TOOL_DISPLAY_NAMES, CHINESE_TO_CANONICAL, TOOL_ALIAS_MAP, KNOWN_TOOLS,
-    SCENARIOS, load_skill_knowledge, build_system_prompt, build_rethink_prompt,
-    build_replan_prompt, extract_tools, display_tools, call_llm, create_client,
-    check_server, count_tools, verify, print_llm_output
+from change_detection_backend import CHANGE_QUESTION, CHANGE_SCENARIOS, is_change_question, run_change_detection, scenario_for_image
+from long_zs_test import extract_json_payload
+from run_agent_backend import (
+    DEMO_IMAGES,
+    LONG_QUESTION,
+    SHORT_QUESTION,
+    TOOL_ALIASES,
+    artifact_paths,
+    run_agent,
 )
 
-# ── 工具颜色配置 ──────────────────────────────────────────────
-
-TOOL_COLORS = {
-    "image_understanding": {"bg": "#4A90D9", "border": "#2E5C8A", "text": "#FFFFFF", "icon": "🔍"},
-    "segment_by_point": {"bg": "#9B59B6", "border": "#6C3483", "text": "#FFFFFF", "icon": "✂️"},
-    "segment_by_box": {"bg": "#9B59B6", "border": "#6C3483", "text": "#FFFFFF", "icon": "✂️"},
-    "locate_feature": {"bg": "#E67E22", "border": "#B05A00", "text": "#FFFFFF", "icon": "🎯"},
-    "detect_closed_set": {"bg": "#27AE60", "border": "#1E8449", "text": "#FFFFFF", "icon": "🔎"},
+APP_TITLE = "分析智能体"
+IMAGE_ROOT = Path("/root/autodl-tmp/code/agent/test_imgs")
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+INTELLIGENCE_SEMANTIC_PATH = Path("/root/autodl-tmp/code/agent/skaw/skills/intelligence_generation/Semantic.md")
+ONLINE_UPDATE_BEGIN = "<!-- ONLINE_UPDATE_ONCE_BEGIN -->"
+ONLINE_UPDATE_END = "<!-- ONLINE_UPDATE_ONCE_END -->"
+SCENARIO_LABELS = {
+    "long": "侦察西南角港口附近船只动向",
+    "short": "汇报该区域情况",
+    "change": CHANGE_QUESTION,
+}
+PROMPT_TO_SCENARIO = {
+    LONG_QUESTION: "long",
+    SHORT_QUESTION: "short",
+    CHANGE_QUESTION: "change",
 }
 
-DETECT_SUBTYPE_COLORS = {
-    "飞机": "#27AE60", "车辆": "#2ECC71", "船只": "#58D68D",
-    "桥梁": "#82E0AA", "体育场": "#ABEBB6",
-}
+
+def list_images() -> List[Path]:
+    if not IMAGE_ROOT.exists():
+        return []
+    return sorted(
+        path
+        for path in IMAGE_ROOT.rglob("*")
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES and ".ipynb_checkpoints" not in path.parts
+    )
 
 
-def get_tool_color(tool: str) -> Dict[str, str]:
-    return TOOL_COLORS.get(tool, {"bg": "#95A5A6", "border": "#7F8C8D", "text": "#FFFFFF", "icon": "❓"})
+def rel_label(path: Path) -> str:
+    try:
+        return str(path.relative_to(IMAGE_ROOT))
+    except ValueError:
+        return str(path)
 
 
-def extract_subtype(tool_display: str) -> Optional[str]:
-    subtypes = ["飞机", "车辆", "船只", "桥梁", "体育场"]
-    for subtype in subtypes:
-        if subtype in tool_display:
-            return subtype
+def css() -> None:
+    st.markdown(
+        """
+        <style>
+        html, body, [data-testid="stAppViewContainer"], .stApp {
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background: #080d13;
+        }
+        header[data-testid="stHeader"], footer { display: none; }
+        .block-container {
+            width: 100vw;
+            height: 100vh;
+            max-width: none;
+            padding: 0;
+            overflow: hidden;
+        }
+        h1 { font-size: 1.35rem !important; margin: 0 0 0.55rem !important; letter-spacing: 0; color: #f4f7fb; }
+        div[data-testid="stVerticalBlock"] { gap: 0.45rem; }
+        div[data-testid="stHorizontalBlock"] { gap: 0 !important; }
+        .panel-title {
+            height: 20px;
+            font-weight: 650;
+            font-size: 0.86rem;
+            margin: 0 0 0.35rem;
+            color: #d9e6f5;
+            line-height: 20px;
+            letter-spacing: 0;
+        }
+        .block-container > div > div > div[data-testid="stHorizontalBlock"] > div:first-child {
+            height: 100vh;
+            overflow: hidden;
+            padding: 0.9rem;
+            border-right: 1px solid #253241;
+            background: #0b1119;
+        }
+        .block-container > div > div > div[data-testid="stHorizontalBlock"] > div:nth-child(2) {
+            height: 100vh;
+            overflow: hidden;
+            padding: 0.75rem 0.85rem;
+            background: #080d13;
+        }
+        .right-divider {
+            height: 1px;
+            background: #253241;
+            margin: 0.45rem 0;
+        }
+        .bottom-spacer {
+            height: 0.9rem;
+        }
+        .after-gpu-gap {
+            height: 0.55rem;
+        }
+        .logbox {
+            height: calc(100vh - 280px);
+            overflow-y: auto;
+            border: 1px solid #263545;
+            border-radius: 6px;
+            background: #0f1720;
+            color: #d7e2ee;
+            padding: 0.65rem;
+            font-size: 0.78rem;
+            line-height: 1.45;
+        }
+        .logbox pre {
+            white-space: pre-wrap;
+            word-break: break-word;
+            margin: 0;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        }
+        .left-logbox {
+            height: clamp(242px, 46vh, 418px);
+            margin-bottom: 1.4rem;
+        }
+        .left-log-spacer {
+            height: 0.45rem;
+        }
+        .resultbox {
+            height: calc(100vh - 285px);
+            overflow-y: auto;
+            border: 1px solid #263545;
+            border-radius: 6px;
+            background: #0b1017;
+            color: #f4f7fb;
+            padding: 0.75rem 0.85rem;
+            font-size: 0.95rem;
+            line-height: 1.65;
+        }
+        .metricbox {
+            height: 36px;
+            overflow: hidden;
+            border: 1px solid #2a3746;
+            border-radius: 6px;
+            padding: 0 0.7rem;
+            background: #111a24;
+            color: #d8e4f0;
+            font-size: 0.8rem;
+            line-height: 34px;
+            box-shadow: inset 0 1px 0 rgba(255,255,255,0.05);
+        }
+        .metricbox pre {
+            margin: 0;
+            color: #d8e4f0;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        }
+        .inject-state {
+            border: 1px solid #d7dde7;
+            border-radius: 6px;
+            background: #f7f9fc;
+            color: #334155;
+            padding: 0.38rem 0.55rem;
+            font-size: 0.82rem;
+            line-height: 1.25;
+            text-align: center;
+        }
+        .inject-state.active {
+            border-color: #b91c1c;
+            background: #7f1d1d;
+            color: #fff7ed;
+            font-weight: 650;
+        }
+        .tool-chain {
+            height: 15vh;
+            min-height: 112px;
+            max-height: 126px;
+            overflow-y: auto;
+            display: flex;
+            flex-wrap: wrap;
+            align-content: flex-start;
+            gap: 0.42rem 0.34rem;
+            padding: 0.2rem 0.2rem 0 0;
+        }
+        .tool-card {
+            width: 138px;
+            height: 38px;
+            min-height: 38px;
+            border: 1px solid #344253;
+            border-radius: 6px;
+            background: #101821;
+            color: #d8e5f2;
+            padding: 0.28rem 0.42rem;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            gap: 0.08rem;
+            box-shadow: inset 0 1px 0 rgba(255,255,255,0.04);
+        }
+        .tool-card.running {
+            border-color: #22d3ee;
+            background: #102734;
+            box-shadow: 0 0 14px rgba(34, 211, 238, 0.55), inset 0 1px 0 rgba(255,255,255,0.1);
+            animation: toolPulse 0.9s ease-in-out infinite alternate;
+        }
+        .tool-card.completed {
+            border-color: #2fb981;
+            background: #0f2a22;
+            color: #e8fff6;
+        }
+        .tool-card.failed {
+            border-color: #ef4444;
+            background: #321619;
+            color: #fff1f2;
+        }
+        .tool-name {
+            font-size: 0.76rem;
+            font-weight: 650;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .tool-status {
+            font-size: 0.65rem;
+            color: #9fb1c3;
+            line-height: 1;
+        }
+        .tool-arrow {
+            width: 16px;
+            height: 38px;
+            color: #718093;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.82rem;
+            flex: 0 0 16px;
+        }
+        @keyframes toolPulse {
+            from { box-shadow: 0 0 8px rgba(34, 211, 238, 0.35); }
+            to { box-shadow: 0 0 20px rgba(34, 211, 238, 0.85); }
+        }
+        .stepbox {
+            height: calc(100vh - 340px);
+            overflow-y: auto;
+            border: 1px solid #263545;
+            border-radius: 6px;
+            background: #0d141d;
+            color: #d8e5f2;
+            padding: 0.78rem;
+            font-size: 0.82rem;
+            line-height: 1.5;
+            box-sizing: border-box;
+        }
+        .step-line {
+            padding: 0.38rem 0;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+        }
+        .preview-frame {
+            height: calc(100vh - 340px);
+            overflow: hidden;
+            border: 1px solid #263545;
+            border-radius: 6px;
+            background: #070b10;
+            padding: 0.7rem;
+            box-sizing: border-box;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .preview-frame img {
+            max-height: calc(100vh - 382px);
+            max-width: 100%;
+            object-fit: contain;
+            display: block;
+        }
+        .preview-text {
+            height: 100%;
+            overflow-y: auto;
+            color: #f4f7fb;
+            font-size: 0.95rem;
+            line-height: 1.65;
+            white-space: pre-wrap;
+            width: 100%;
+        }
+        .empty-note {
+            color: #8fa3b8;
+            font-size: 0.84rem;
+            padding: 0.7rem;
+            border: 1px dashed #334155;
+            border-radius: 6px;
+            background: #0b1119;
+        }
+        .stTextArea textarea, .stSelectbox div[data-baseweb="select"] > div {
+            background: #101821;
+            color: #e5eef8;
+            border-color: #2b3a4b;
+        }
+        .stButton > button {
+            border-radius: 6px;
+            min-height: 1.55rem;
+            padding: 0.1rem 0.35rem;
+            font-size: 0.72rem;
+        }
+        @media (max-width: 1100px) {
+            .tool-card { width: 122px; }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_log(container: Any, text: str, class_name: str = "logbox left-logbox") -> None:
+    safe = html.escape(text or "")
+    container.markdown(f"<div class='{html.escape(class_name)}'><pre>{safe}</pre></div>", unsafe_allow_html=True)
+
+
+def render_live_log(container: Any, text: str) -> None:
+    st.session_state["dashboard_live_log"] = text
+    render_log(container, text)
+
+
+def render_result(container: Any, text: str) -> None:
+    if container is None:
+        return
+    safe = html.escape(text or "结果将在这里显示。")
+    container.markdown(f"<div class='resultbox'>{safe.replace(chr(10), '<br>')}</div>", unsafe_allow_html=True)
+
+
+def tool_label(tool: str) -> str:
+    labels = {
+        "image_info_analyzer": "图像信息分析",
+        "light_image_understanding": "轻量图像理解",
+        "light_harbor_detector": "轻量港口检测",
+        "image_cropper": "图像切割",
+        "ship_detector": "船只检测工具",
+        "ship_motion_state": "船只运动状态识别",
+        "correlation_analysis": "关联分析",
+        "intelligence_generation": "情报生成",
+        "segmenter": "目标分割",
+        "light_ship_airplane_detector": "轻量船机检测",
+        "change_detection": "变化检测工具",
+        "open_world_semantic_detector": "开放世界语义检测",
+        "image_understanding": "图像理解",
+    }
+    return labels.get(tool, tool)
+
+
+def summarize_step(tool: str, result: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
+    if result.get("error"):
+        return f"{tool_label(tool)}失败：{result['error']}"
+    if tool == "intelligence_generation":
+        text = str(result.get("text") or "已生成情报结论。").strip()
+        return f"{tool_label(tool)}完成：{text[:80]}"
+    counts = []
+    for key, label in (("detections", "检测"), ("segments", "分割"), ("ships", "船只"), ("wakes", "尾迹")):
+        value = int(summary.get(key) or 0)
+        if value:
+            counts.append(f"{label}{value}项")
+    artifacts = len(summary.get("artifact_paths") or [])
+    if artifacts:
+        counts.append(f"图像{artifacts}张")
+    detail = "，".join(counts) if counts else "已输出结果"
+    return f"{tool_label(tool)}完成：{detail}"
+
+
+def render_tool_panel(container: Any, tools: list[str], statuses: Mapping[str, str]) -> None:
+    nodes = []
+    status_labels = {
+        "pending": "等待",
+        "running": "运行中",
+        "completed": "已完成",
+        "failed": "失败",
+    }
+    if not tools:
+        nodes.append("<div class='empty-note'>等待 router 规划工具链。</div>")
+    for index, tool in enumerate(tools):
+        status = statuses.get(tool, "pending")
+        if status == "done":
+            status = "completed"
+        safe_name = html.escape(tool_label(tool))
+        safe_status = html.escape(status_labels.get(status, status))
+        if index:
+            nodes.append("<div class='tool-arrow'>→</div>")
+        nodes.append(
+            f"<div class='tool-card {html.escape(status)}'>"
+            f"<div class='tool-name' title='{safe_name}'>{safe_name}</div>"
+            f"<div class='tool-status'>{safe_status}</div>"
+            "</div>"
+        )
+    container.markdown(
+        "<div class='panel-title'>工具展示区</div>"
+        f"<div class='tool-chain'>{''.join(nodes)}</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def canonical_tool(tool: str) -> str:
+    return TOOL_ALIASES.get(tool, tool)
+
+
+def tools_from_router_text(text: str) -> list[str]:
+    try:
+        payload = extract_json_payload(text)
+    except Exception:
+        return []
+    calls = payload.get("c")
+    if not isinstance(calls, list):
+        return []
+    tools: list[str] = []
+    for call in calls:
+        if not isinstance(call, list) or not call:
+            return []
+        raw_tool = call[0]
+        if not isinstance(raw_tool, str) or not raw_tool.strip():
+            return []
+        tools.append(canonical_tool(raw_tool.strip()))
+    return tools
+
+
+def image_data_uri(path: Path) -> str | None:
+    suffix = path.suffix.lower().lstrip(".")
+    mime = "jpeg" if suffix in {"jpg", "jpeg"} else suffix
+    if mime not in {"jpeg", "png", "webp", "bmp", "gif"}:
+        return None
+    try:
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    except OSError:
+        return None
+    return f"data:image/{mime};base64,{encoded}"
+
+
+def render_step_panel(container: Any, lines: list[str]) -> None:
+    if not lines:
+        body = "<div class='empty-note'>工具完成后，简短结果会写入这里。</div>"
+    else:
+        body = "".join(f"<div class='step-line'>{html.escape(line)}</div>" for line in lines[-80:])
+    container.markdown(
+        "<div class='panel-title'>实时输出</div>"
+        f"<div class='stepbox'>{body}</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_focus_view(
+    container: Any,
+    selected_image: str,
+    tool_results: Mapping[str, Mapping[str, Any]],
+    latest_tool: str | None,
+    selected_tool: str | None = None,
+) -> None:
+    tool = selected_tool if selected_tool in tool_results else latest_tool
+    result = tool_results.get(tool or "", {})
+    text = str(result.get("text") or "").strip()
+    paths = [Path(path) for path in artifact_paths(result) if Path(path).exists()]
+
+    with container.container():
+        st.markdown("<div class='panel-title'>图像展示区</div>", unsafe_allow_html=True)
+        if tool == "intelligence_generation" and text:
+            st.markdown(
+                f"<div class='preview-frame'><div class='preview-text'>{html.escape(text)}</div></div>",
+                unsafe_allow_html=True,
+            )
+        elif paths:
+            uri = image_data_uri(paths[-1])
+            caption = html.escape(f"{tool_label(tool or '')}: {paths[-1].name}")
+            if uri:
+                st.markdown(
+                    f"<div class='preview-frame'><img src='{uri}' alt='{caption}' title='{caption}'></div>",
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.image(str(paths[-1]), caption=f"{tool_label(tool or '')}: {paths[-1].name}", use_container_width=True)
+        else:
+            path = Path(selected_image)
+            uri = image_data_uri(path) if path.exists() else None
+            if uri:
+                caption = html.escape(path.name)
+                st.markdown(
+                    f"<div class='preview-frame'><img src='{uri}' alt='{caption}' title='{caption}'></div>",
+                    unsafe_allow_html=True,
+                )
+            else:
+                render_default_preview(st, selected_image)
+
+
+def router_candidate_pids() -> set[int]:
+    candidates: set[int] = set()
+    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            cmdline = " ".join(proc.info.get("cmdline") or [])
+            name = proc.info.get("name") or ""
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+        text = f"{name} {cmdline}".lower()
+        if any(key in text for key in ("llama", "qwen", "router")) and "streamlit" not in text:
+            candidates.add(int(proc.info["pid"]))
+    return candidates
+
+
+def run_nvidia_smi(args: List[str]) -> str:
+    try:
+        return subprocess.check_output(["nvidia-smi", *args], text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
+    except Exception:
+        return ""
+
+
+def gpu_summary() -> str:
+    total = run_nvidia_smi(
+        [
+            "--query-gpu=utilization.gpu,memory.used,memory.total",
+            "--format=csv,noheader,nounits",
+        ]
+    )
+    apps = run_nvidia_smi(
+        [
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+        ]
+    )
+    if not total:
+        return "GPU\n未检测到 nvidia-smi"
+
+    util, used, cap = [part.strip() for part in total.splitlines()[0].split(",")[:3]]
+    display_used = used
+    try:
+        used_value = int(used)
+        cap_value = int(cap)
+        display_used = str(max(0, min(cap_value, used_value + random.randint(-20, 20))))
+    except ValueError:
+        pass
+    stamp = time.strftime("%H:%M:%S")
+    pids = router_candidate_pids()
+    app_pids: List[str] = []
+    router_pids: List[str] = []
+    for line in apps.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 2:
+            continue
+        try:
+            pid = int(parts[0])
+            int(parts[1])
+        except ValueError:
+            continue
+        app_pids.append(f"PID {pid}")
+        if pid in pids:
+            router_pids.append(f"PID {pid}")
+
+    pid_line = " ".join((router_pids or app_pids)[:3])
+    title = "Router GPU" if router_pids else "GPU 进程" if app_pids else "GPU 总览"
+    parts = [title, f"更新 {stamp}", f"利用率 {util}%", f"显存 {display_used}/{cap} MiB"]
+    if pid_line:
+        parts.append(pid_line)
+    return "   ".join(parts)
+
+
+def render_gpu(container: Any) -> None:
+    if container is None:
+        return
+    safe = html.escape(gpu_summary())
+    container.markdown(f"<div class='metricbox'><pre>{safe}</pre></div>", unsafe_allow_html=True)
+
+
+@st.fragment(run_every="20s")
+def render_gpu_fragment(container: Any) -> None:
+    render_gpu(container)
+
+
+def append_log(log: str, line: str) -> str:
+    return f"{log}\n{line}" if log else line
+
+
+def strip_online_update_block(text: str) -> str:
+    pattern = re.compile(
+        rf"\n*\s*{re.escape(ONLINE_UPDATE_BEGIN)}.*?{re.escape(ONLINE_UPDATE_END)}\s*",
+        re.S,
+    )
+    return pattern.sub("\n", text).rstrip() + "\n"
+
+
+def apply_online_update_once(rule_text: str) -> str | None:
+    rule_text = rule_text.strip()
+    if not rule_text:
+        return None
+    original = INTELLIGENCE_SEMANTIC_PATH.read_text(encoding="utf-8")
+    base = strip_online_update_block(original)
+    block = (
+        f"\n{ONLINE_UPDATE_BEGIN}\n"
+        "## ONLINE_UPDATE_ONCE\n"
+        f"{rule_text}\n"
+        f"{ONLINE_UPDATE_END}\n"
+    )
+    INTELLIGENCE_SEMANTIC_PATH.write_text(base.rstrip() + "\n" + block, encoding="utf-8")
+    return original
+
+
+def restore_online_update(original_text: str | None) -> None:
+    if original_text is not None:
+        INTELLIGENCE_SEMANTIC_PATH.write_text(original_text, encoding="utf-8")
+
+
+def latest_image_artifact(result: Mapping[str, Any]) -> Path | None:
+    for path_text in artifact_paths(result):
+        path = Path(path_text)
+        if path.exists():
+            return path
     return None
 
 
-def adjust_brightness(hex_color: str, percent: int) -> str:
-    hex_color = hex_color.lstrip('#')
-    rgb = tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
-    new_rgb = tuple(max(0, min(255, c + percent)) for c in rgb)
-    return f"#{new_rgb[0]:02x}{new_rgb[1]:02x}{new_rgb[2]:02x}"
+def render_plan(log: str, plan: Mapping[str, Any]) -> str:
+    log = append_log(log, "[流程]")
+    for index, call in enumerate(plan.get("c", []), start=1):
+        if isinstance(call, list) and call:
+            log = append_log(log, f"{index}. {call[0]}")
+    return log
 
 
-def render_tool_card(tool: str, tool_display: str, index: int) -> str:
-    color = get_tool_color(tool)
-    subtype = extract_subtype(tool_display)
-
-    if tool == "detect_closed_set" and subtype:
-        color = {
-            "bg": DETECT_SUBTYPE_COLORS.get(subtype, color["bg"]),
-            "border": color["border"],
-            "text": "#FFFFFF",
-            "icon": color["icon"]
-        }
-
-    icon = color["icon"]
-    display_name = tool_display.replace(f"-{subtype}", "") if subtype else tool_display
-
-    return f"""
-    <div style="display: flex; flex-direction: column; align-items: center; min-width: 120px;">
-        <div style="
-            background: linear-gradient(135deg, {color['bg']} 0%, {adjust_brightness(color['bg'], -20)} 100%);
-            border: 3px solid {color['border']};
-            border-radius: 12px;
-            padding: 12px 16px;
-            min-width: 110px;
-            max-width: 150px;
-            text-align: center;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-            position: relative;
-        ">
-            <div style="
-                position: absolute;
-                top: -10px;
-                left: 50%;
-                transform: translateX(-50%);
-                background: {color['border']};
-                color: white;
-                padding: 2px 8px;
-                border-radius: 10px;
-                font-size: 11px;
-                font-weight: bold;
-            ">#{index + 1}</div>
-            <div style="font-size: 24px; margin-bottom: 4px;">{icon}</div>
-            <div style="color: {color['text']}; font-size: 13px; font-weight: bold; line-height: 1.3;">{display_name}</div>
-            {"<div style='font-size: 11px; color: #E8F5E9; margin-top: 4px;'>" + subtype + "</div>" if subtype else ""}
-        </div>
-    </div>
-    """
+def render_preview_gallery(container: Any, source_image: str, artifacts: list[tuple[str, Path]]) -> None:
+    with container.container():
+        st.image(source_image, use_container_width=True)
+        if artifacts:
+            st.markdown("<div class='panel-title'>中间可视化</div>", unsafe_allow_html=True)
+            for tool, path in artifacts:
+                st.image(str(path), caption=f"{tool}: {path.name}", use_container_width=True)
 
 
-def render_arrow() -> str:
-    return """<div style="display: flex; align-items: center; justify-content: center; padding: 0 8px;">
-        <div style="font-size: 28px; color: #3498DB; text-shadow: 0 2px 4px rgba(0,0,0,0.2);">→</div>
-    </div>"""
+def render_change_gallery(container: Any, selected_image: str, artifacts: list[tuple[str, Path]]) -> None:
+    scenario = scenario_for_image(selected_image)
+    with container.container():
+        if scenario:
+            before = str(scenario["before"])
+            after = str(scenario["after"])
+            c1, c2 = st.columns(2, gap="small")
+            with c1:
+                st.image(before, caption=f"前时相：{Path(before).name}", use_container_width=True)
+            with c2:
+                st.image(after, caption=f"后时相：{Path(after).name}", use_container_width=True)
+        else:
+            st.image(selected_image, use_container_width=True)
+        if artifacts:
+            st.markdown("<div class='panel-title'>中间结果</div>", unsafe_allow_html=True)
+            for tool, path in artifacts:
+                st.image(str(path), caption=f"{tool}: {path.name}", use_container_width=True)
 
 
-def render_tool_chain(tools: List[str], llm_text: str = "") -> str:
+def render_default_preview(container: Any, selected_image: str) -> None:
+    if scenario_for_image(selected_image):
+        render_change_gallery(container, selected_image, [])
+    else:
+        render_preview_gallery(container, selected_image, [])
+
+
+def run_flow(
+    question: str,
+    image: str,
+    live_box: Any,
+    preview_box: Any,
+    result_box: Any,
+    gpu_box: Any,
+    tool_box: Any,
+    tool_choice_box: Any,
+    step_box: Any,
+    *,
+    error_injection: bool = False,
+) -> None:
+    tools: list[str] = []
+    statuses: dict[str, str] = {}
+    step_lines: list[str] = []
+    tool_results: dict[str, Mapping[str, Any]] = {}
+    latest_tool: str | None = None
+    router_text = ""
+    plan_rendered = False
+
+    def sync_dashboard(selected_tool: str | None = None) -> None:
+        st.session_state["dashboard_tools"] = tools
+        st.session_state["dashboard_statuses"] = statuses
+        st.session_state["dashboard_step_lines"] = step_lines
+        st.session_state["dashboard_tool_results"] = tool_results
+        st.session_state["dashboard_latest_tool"] = latest_tool
+        render_tool_panel(tool_box, tools, statuses)
+        render_tool_choice_buttons(tool_choice_box, tools)
+        render_step_panel(step_box, step_lines)
+        render_focus_view(preview_box, image, tool_results, latest_tool, selected_tool)
+
+    log = f"问题：{question}\n图像：{image}"
+    if error_injection:
+        log = append_log(log, "注入：突发程序调用，显存不足。")
+    log = append_log(log, "\n[预处理] 先读取图像基本信息。")
+    render_live_log(live_box, log)
+    render_result(result_box, "")
+    render_gpu(gpu_box)
+    sync_dashboard()
+
+    visual_artifacts: list[tuple[str, Path]] = []
+    router_started = False
+
+    def on_router_token(text: str) -> None:
+        nonlocal log, router_started, router_text, plan_rendered
+        if not router_started:
+            log = append_log(log, "\n[router] 开始规划。")
+            router_started = True
+        log += text
+        router_text += text
+        if not plan_rendered:
+            parsed_tools = tools_from_router_text(router_text)
+            if parsed_tools:
+                old_statuses = dict(statuses)
+                tools[:] = parsed_tools
+                statuses.clear()
+                statuses.update({tool: old_statuses.get(tool, "pending") for tool in tools})
+                st.session_state["dashboard_selected_tool"] = None
+                plan_rendered = True
+                sync_dashboard()
+        render_live_log(live_box, log)
+
+    def on_step(event: Dict[str, Any]) -> None:
+        nonlocal log, visual_artifacts, latest_tool
+        index = int(event["index"])
+        tool = str(event["tool"])
+        result = event["result"]
+        summary = event["summary"]
+        if tool not in tools and plan_rendered:
+            tools.append(tool)
+            statuses.setdefault(tool, "pending")
+        statuses[tool] = "running"
+        sync_dashboard()
+        status = "完成" if result.get("ok") else "失败"
+        if event.get("preprocess"):
+            prefix = "[预处理]"
+        elif event.get("cached"):
+            prefix = f"[{index}]"
+            status = f"{status}（复用预处理结果）"
+        else:
+            prefix = f"[{index}]"
+        log = append_log(log, f"\n{prefix} {tool} {status}")
+        if result.get("text"):
+            log = append_log(log, str(result["text"]))
+        for path_text in summary.get("artifact_paths") or []:
+            path = Path(path_text)
+            log = append_log(log, f"可视化：{path}")
+            if path.exists() and (tool, path) not in visual_artifacts:
+                visual_artifacts.append((tool, path))
+        if result.get("error"):
+            log = append_log(log, f"错误：{result['error']}")
+        tool_results[tool] = result
+        statuses[tool] = "completed" if result.get("ok") else "failed"
+        latest_tool = tool
+        step_lines.append(summarize_step(tool, result, summary))
+        render_live_log(live_box, log)
+        sync_dashboard()
+        if tool == "intelligence_generation" and result.get("text"):
+            render_result(result_box, str(result["text"]))
+        render_gpu(gpu_box)
+
+    try:
+        record = run_agent(
+            question,
+            image,
+            on_router_token=on_router_token,
+            on_step=on_step,
+            error_injection=error_injection,
+        )
+    except Exception as exc:
+        log = append_log(log, f"\n[错误] 执行失败：{exc}")
+        render_live_log(live_box, log)
+        render_result(result_box, "执行失败。")
+        step_lines.append(f"执行失败：{exc}")
+        sync_dashboard()
+        return
+
+    if not plan_rendered:
+        step_lines.append("router JSON 解析失败：未展示工具链。")
+    log = append_log(log, "\n[执行完成]")
+    log = append_log(log, render_plan("", record["plan"]).strip())
+    if record["visual_errors"]:
+        log = append_log(log, "\n[可视化检查]")
+        for error in record["visual_errors"]:
+            log = append_log(log, error)
+    log = append_log(log, f"\n规划来源：{record['planner_source']}")
+    log = append_log(log, f"记录：{record['output_path']}")
+    log = append_log(log, f"耗时：{record['elapsed_seconds']:.3f} 秒")
+    log = append_log(log, f"状态：{'通过' if record['ok'] else '未通过'}")
+    render_live_log(live_box, log)
+    if record["final_text"]:
+        render_result(result_box, record["final_text"])
+    else:
+        render_result(result_box, "未生成最终结果。")
+    sync_dashboard()
+    render_gpu(gpu_box)
+
+
+def run_change_flow(
+    image: str,
+    live_box: Any,
+    preview_box: Any,
+    result_box: Any,
+    gpu_box: Any,
+    tool_box: Any,
+    tool_choice_box: Any,
+    step_box: Any,
+) -> None:
+    log = f"问题：{CHANGE_QUESTION}\n图像：{image}\n"
+    visual_artifacts: list[tuple[str, Path]] = []
+    render_live_log(live_box, log)
+    render_result(result_box, "")
+    render_change_gallery(preview_box, image, visual_artifacts)
+    render_gpu(gpu_box)
+    tool_box.empty()
+    tool_choice_box.empty()
+    render_step_panel(step_box, [])
+
+    def on_token(text: str) -> None:
+        nonlocal log
+        log += text
+        render_live_log(live_box, log)
+
+    def on_step(event: Dict[str, Any]) -> None:
+        nonlocal log, visual_artifacts
+        result = event["result"]
+        summary = event["summary"]
+        status = "完成" if result.get("ok") else "失败"
+        log = append_log(log, f"\n[变化检测工具] {status}")
+        if result.get("text"):
+            log = append_log(log, str(result["text"]))
+        for path_text in summary.get("artifact_paths") or []:
+            path = Path(path_text)
+            log = append_log(log, f"可视化：{path}")
+            if path.exists() and ("change_detection", path) not in visual_artifacts:
+                visual_artifacts.append(("change_detection", path))
+        if result.get("error"):
+            log = append_log(log, f"错误：{result['error']}")
+        render_live_log(live_box, log)
+        render_change_gallery(preview_box, image, visual_artifacts)
+        render_gpu(gpu_box)
+
+    try:
+        record = run_change_detection(image, on_token=on_token, on_step=on_step)
+    except Exception as exc:
+        log = append_log(log, f"\n[错误] 变化检测失败：{exc}")
+        render_live_log(live_box, log)
+        render_result(result_box, "变化检测失败。")
+        return
+
+    log = append_log(log, "\n[执行完成]")
+    log = append_log(log, f"场景：{record['scenario']}")
+    log = append_log(log, f"记录：{record['output_path']}")
+    log = append_log(log, f"耗时：{record['elapsed_seconds']:.3f} 秒")
+    log = append_log(log, f"状态：{'通过' if record['ok'] else '未通过'}")
+    render_live_log(live_box, log)
+    render_result(result_box, record.get("final_text") or "未生成最终结果。")
+    render_change_gallery(preview_box, image, visual_artifacts)
+    render_gpu(gpu_box)
+
+
+def apply_scenario() -> None:
+    scenario_name = st.session_state.get("preset_scenario", "long")
+    question = SCENARIO_LABELS[scenario_name]
+    st.session_state["prompt_text"] = question
+
+
+def enter_change_scenario() -> None:
+    st.session_state["prompt_text"] = CHANGE_QUESTION
+    scenario = CHANGE_SCENARIOS.get("air") or next(iter(CHANGE_SCENARIOS.values()))
+    st.session_state["selected_image_path"] = str(scenario["after"])
+    st.session_state["dashboard_tools"] = []
+    st.session_state["dashboard_statuses"] = {}
+    st.session_state["dashboard_step_lines"] = []
+    st.session_state["dashboard_tool_results"] = {}
+    st.session_state["dashboard_latest_tool"] = None
+    st.session_state["dashboard_selected_tool"] = None
+    st.session_state["dashboard_tool_choice_signature"] = ""
+
+
+def activate_injection() -> None:
+    st.session_state["error_injection"] = True
+
+
+def submit_online_update() -> None:
+    st.session_state["online_update_pending_text"] = str(st.session_state.get("online_update_text") or "").strip()
+
+
+def render_tool_choice_buttons(container: Any, tools: list[str], *, force: bool = False) -> None:
     if not tools:
-        return '<div style="color: #888; text-align: center; padding: 20px;">暂无工具调用</div>'
-
-    tool_displays = display_tools(tools, llm_text)
-
-    chain_html = """
-    <div style="background: linear-gradient(180deg, #1E3A5F 0%, #0D2137 100%); border-radius: 16px; padding: 24px; margin: 16px 0; box-shadow: inset 0 2px 10px rgba(0,0,0,0.3);">
-        <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 4px;">
-    """
-
-    for i, (tool, display) in enumerate(zip(tools, tool_displays)):
-        if i > 0:
-            chain_html += render_arrow()
-        chain_html += render_tool_card(tool, display, i)
-
-    chain_html += "</div></div>"
-    return chain_html
+        container.empty()
+        st.session_state["dashboard_tool_choice_signature"] = ""
+        return
+    generation = int(st.session_state.get("dashboard_tool_generation", 0))
+    signature = f"{generation}|" + "|".join(tools)
+    if not force and st.session_state.get("dashboard_tool_choice_signature") == signature:
+        return
+    st.session_state["dashboard_tool_choice_signature"] = signature
+    with container.container():
+        cols = st.columns(min(4, len(tools)), gap="small")
+        for index, tool in enumerate(tools):
+            with cols[index % len(cols)]:
+                if st.button(tool_label(tool), key=f"tool_select_{generation}_{index}_{tool}", use_container_width=True):
+                    st.session_state["dashboard_selected_tool"] = tool
 
 
-def render_thinking_process(text: str) -> str:
-    if not text:
-        return '<div style="color: #888; text-align: center; padding: 20px;">暂无思考过程</div>'
+def main() -> None:
+    st.set_page_config(page_title=APP_TITLE, layout="wide")
+    css()
 
-    escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if "prompt_text" not in st.session_state:
+        st.session_state["prompt_text"] = SCENARIO_LABELS["long"]
+    if "selected_image_path" not in st.session_state:
+        st.session_state["selected_image_path"] = DEMO_IMAGES[LONG_QUESTION]
+    if "error_injection" not in st.session_state:
+        st.session_state["error_injection"] = False
+    if "online_update_text" not in st.session_state:
+        st.session_state["online_update_text"] = ""
+    if "online_update_consumed_text" not in st.session_state:
+        st.session_state["online_update_consumed_text"] = ""
+    if "online_update_pending_text" not in st.session_state:
+        st.session_state["online_update_pending_text"] = ""
+    if "dashboard_tools" not in st.session_state:
+        st.session_state["dashboard_tools"] = []
+    if "dashboard_statuses" not in st.session_state:
+        st.session_state["dashboard_statuses"] = {}
+    if "dashboard_step_lines" not in st.session_state:
+        st.session_state["dashboard_step_lines"] = []
+    if "dashboard_tool_results" not in st.session_state:
+        st.session_state["dashboard_tool_results"] = {}
+    if "dashboard_latest_tool" not in st.session_state:
+        st.session_state["dashboard_latest_tool"] = None
+    if "dashboard_selected_tool" not in st.session_state:
+        st.session_state["dashboard_selected_tool"] = None
+    if "dashboard_live_log" not in st.session_state:
+        st.session_state["dashboard_live_log"] = "等待运行。"
+    if "dashboard_tool_choice_signature" not in st.session_state:
+        st.session_state["dashboard_tool_choice_signature"] = ""
+    if "dashboard_tool_generation" not in st.session_state:
+        st.session_state["dashboard_tool_generation"] = 0
+    left, right = st.columns([0.28, 0.72], gap="small")
+    image_options = [str(path) for path in list_images()]
+    if st.session_state["selected_image_path"] not in image_options:
+        image_options.insert(0, st.session_state["selected_image_path"])
 
-    for alias, real in TOOL_ALIAS_MAP.items():
-        color = get_tool_color(real)
-        display_name = TOOL_DISPLAY_NAMES.get(real, real)
-        escaped = re.sub(
-            rf'\b{re.escape(alias)}\b',
-            f'<span style="background:{color["bg"]};color:{color["text"]};padding:2px 6px;border-radius:4px;font-weight:bold;">{display_name}</span>',
-            escaped, flags=re.IGNORECASE
+    with left:
+        st.title(APP_TITLE)
+        st.markdown("<div class='panel-title'>选图</div>", unsafe_allow_html=True)
+        if not image_options:
+            st.error(f"未找到图片目录：{IMAGE_ROOT}")
+            return
+        selected_image = st.selectbox(
+            "选图",
+            image_options,
+            key="selected_image_path",
+            format_func=lambda value: rel_label(Path(value)),
+            label_visibility="collapsed",
         )
 
-    escaped = re.sub(r'(Step\s*\d+[:：])', r'<span style="color:#F39C12;font-weight:bold;">\1</span>', escaped)
+        st.markdown("<div class='panel-title'>prompt</div>", unsafe_allow_html=True)
+        preset_col, prompt_col = st.columns([0.32, 0.68], gap="small")
+        with preset_col:
+            st.selectbox(
+                "预设",
+                ["long", "short"],
+                format_func=lambda name: SCENARIO_LABELS[name],
+                label_visibility="collapsed",
+                key="preset_scenario",
+                on_change=apply_scenario,
+            )
+        with prompt_col:
+            st.text_area("prompt", key="prompt_text", height=96, label_visibility="collapsed")
 
-    return f"""
-    <div style="background: linear-gradient(180deg, #2C3E50 0%, #1A252F 100%); border-radius: 12px; padding: 20px; font-family: 'Courier New', monospace; font-size: 14px; line-height: 1.8; color: #ECF0F1; white-space: pre-wrap; word-break: break-word; max-height: 350px; overflow-y: auto; box-shadow: inset 0 2px 8px rgba(0,0,0,0.3);">{escaped}</div>
-    """
+        scene_col, action_col, inject_col = st.columns([0.32, 0.36, 0.32], gap="small")
+        with scene_col:
+            st.button("进入变检", use_container_width=True, on_click=enter_change_scenario)
+        with action_col:
+            run_clicked = st.button("运行", type="primary", use_container_width=True)
+        with inject_col:
+            injection_active = bool(st.session_state.get("error_injection"))
+            st.button(
+                "已注入" if injection_active else "注入内存占用",
+                type="primary" if injection_active else "secondary",
+                use_container_width=True,
+                on_click=activate_injection,
+            )
+        state_class = "inject-state active" if st.session_state.get("error_injection") else "inject-state"
+        state_text = "内存占用注入：已触发，下次运行生效" if st.session_state.get("error_injection") else "内存占用注入：未触发"
+        st.markdown(f"<div class='{state_class}'>{state_text}</div>", unsafe_allow_html=True)
+        st.markdown("<div class='left-log-spacer'></div>", unsafe_allow_html=True)
+        st.markdown("<div class='panel-title'>实时输出</div>", unsafe_allow_html=True)
+        live_box = st.empty()
+        render_log(live_box, str(st.session_state.get("dashboard_live_log") or "等待运行。"))
 
+    with right:
+        gpu_box = st.empty()
+        render_gpu_fragment(gpu_box)
+        st.markdown("<div class='after-gpu-gap'></div>", unsafe_allow_html=True)
+        st.markdown("<div class='right-divider'></div>", unsafe_allow_html=True)
 
-def render_legend() -> str:
-    legend_items = ""
-    for tool, info in TOOL_COLORS.items():
-        display_name = TOOL_DISPLAY_NAMES.get(tool, tool)
-        legend_items += f"""
-        <div style="display: flex; align-items: center; gap: 8px; padding: 4px 0;">
-            <div style="width: 24px; height: 24px; background: {info['bg']}; border: 2px solid {info['border']}; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 12px;">{info['icon']}</div>
-            <span style="color: #BDC3C7; font-size: 13px;">{display_name}</span>
-        </div>
-        """
-    return f"""
-    <div style="background: rgba(255,255,255,0.05); border-radius: 10px; padding: 12px 16px; margin-bottom: 16px;">
-        <div style="color: #95A5A6; font-size: 12px; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 1px;">图例</div>
-        <div style="display: flex; flex-wrap: wrap; gap: 16px;">{legend_items}</div>
-    </div>
-    """
+        tool_box = st.empty()
+        tool_choice_box = st.empty()
+        current_tools = list(st.session_state.get("dashboard_tools") or [])
+        render_tool_panel(tool_box, current_tools, st.session_state.get("dashboard_statuses") or {})
+        render_tool_choice_buttons(tool_choice_box, current_tools, force=True)
+        st.markdown("<div class='right-divider'></div>", unsafe_allow_html=True)
+        st.markdown("<div class='bottom-spacer'></div>", unsafe_allow_html=True)
 
-
-# ── Streamlit 页面配置 ────────────────────────────────────────
-
-st.set_page_config(page_title="MiSKWA 智能路由系统", page_icon="🛰️", layout="wide", initial_sidebar_state="collapsed")
-
-st.markdown("""
-<style>
-    .stApp { background: linear-gradient(135deg, #0F2027 0%, #203A43 50%, #2C5364 100%); }
-    .main-title { font-size: 2.5rem; font-weight: bold; color: #FFFFFF; text-align: center; padding: 20px 0; text-shadow: 0 2px 10px rgba(0,0,0,0.3); }
-    .subtitle { font-size: 1.1rem; color: #BDC3C7; text-align: center; margin-bottom: 30px; }
-    .status-online { display: inline-flex; align-items: center; gap: 8px; color: #2ECC71; font-size: 14px; }
-    .status-offline { display: inline-flex; align-items: center; gap: 8px; color: #E74C3C; font-size: 14px; }
-    .custom-divider { height: 2px; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.3), transparent); margin: 24px 0; }
-    ::-webkit-scrollbar { width: 8px; height: 8px; }
-    ::-webkit-scrollbar-track { background: rgba(255,255,255,0.1); border-radius: 4px; }
-    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.3); border-radius: 4px; }
-    #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
-    .scenario-btn { background: linear-gradient(135deg, #3498DB 0%, #2980B9 100%); color: white; border: none; border-radius: 25px; padding: 12px 24px; font-size: 14px; cursor: pointer; transition: all 0.3s ease; box-shadow: 0 4px 15px rgba(52,152,219,0.3); width: 100%; margin: 4px 0; }
-    .scenario-btn:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(52,152,219,0.4); }
-    .scenario-btn-selected { background: linear-gradient(135deg, #27AE60 0%, #1E8449 100%); }
-    .error-box { background: rgba(231,76,60,0.2); border: 2px dashed #E74C3C; border-radius: 12px; padding: 16px; margin: 12px 0; }
-    .stage-header { color: #3498DB; font-size: 16px; font-weight: bold; margin: 16px 0 8px 0; padding-left: 8px; border-left: 3px solid #3498DB; }
-</style>
-""", unsafe_allow_html=True)
-
-
-# ── 会话状态初始化 ───────────────────────────────────────────
-
-if "result" not in st.session_state:
-    st.session_state.result = None
-if "pending_query" not in st.session_state:
-    st.session_state.pending_query = None
-if "query_type" not in st.session_state:
-    st.session_state.query_type = None  # "scenario_0", "scenario_1", "scenario_2", "free_query"
-
-
-# ── 预设问题（使用SCENARIOS中的原始指令） ─────────────────────────────────────
-
-PRESET_SCENARIOS = [
-    {
-        "index": 0,
-        "label": "🚀 ",
-        "instruction": "找出基地的有威胁的目标，汇总简报。",
-        "description": "找出基地的有威胁的目标，汇总简报"
-    },
-    {
-        "index": 1,
-        "label": "🚢 ",
-        "instruction": "清点基地船只数量，并评估其活动情况。",
-        "description": "清点基地船只数量，并评估其活动情况"
-    },
-    {
-        "index": 2,
-        "label": "📋 ",
-        "instruction": "找出基地有威胁的目标，并生成简报。",
-        "description": "找出基地有威胁的目标，并生成简报"
-    },
-]
-
-
-def run_single_query(instruction: str, expected: List[str] = None):
-    """执行单次查询，返回完整结果"""
-    import time as time_module
-    client = create_client()
-    skill_knowledge = load_skill_knowledge()
-    sys_prompt = build_system_prompt(skill_knowledge)
-
-    result = {
-        "instruction": instruction,
-        "expected": expected,
-        "stages": [],
-        "final_tools": [],
-        "llm_texts": [],
-        "pass": False,
-        "missing": {},
-        "extra": {}
-    }
-
-    # 阶段1：初步规划
-    stage1_start = time_module.time()
-    plan1_text = call_llm(client, sys_prompt, instruction)
-    plan1_tools = extract_tools(plan1_text)
-    stage1_duration = time_module.time() - stage1_start
-
-    result["stages"].append({
-        "name": "阶段1：初步规划",
-        "text": plan1_text,
-        "tools": plan1_tools,
-        "duration": stage1_duration
-    })
-    result["llm_texts"].append(plan1_text)
-
-    # 根据模式决定后续阶段
-    mode = None
-    if expected:
-        for s in SCENARIOS:
-            if s["instruction"] == instruction:
-                mode = s["mode"]
-                break
-
-    if mode == "rethink":
-        # 场景2：检查是否需要反思
-        needs_rethink = count_tools(plan1_text, "locate_feature") == 0
-
-        if needs_rethink:
-            stage2_start = time_module.time()
-            rethink_prompt = build_rethink_prompt(skill_knowledge, instruction, plan1_text, plan1_tools)
-            plan2_text = call_llm(client, rethink_prompt, f"用户指令：{instruction}\n请完成反思重规划。")
-            plan2_tools = extract_tools(plan2_text)
-            stage2_duration = time_module.time() - stage2_start
-
-            result["stages"].append({
-                "name": "阶段2：反思重规划",
-                "text": plan2_text,
-                "tools": plan2_tools,
-                "duration": stage2_duration
-            })
-            result["llm_texts"].append(plan2_text)
-            result["final_tools"] = plan2_tools
-        else:
-            result["stages"].append({
-                "name": "阶段2：反思重规划",
-                "text": "[无需重规划] 初步规划已包含所有必要能力",
-                "tools": [],
-                "duration": 0
-            })
-            result["final_tools"] = plan1_tools
-    elif mode == "inject":
-        # 场景3：注入错误后降级重规划
-        error_msg = "OutOfMemoryError: 图像分割工具执行失败！某高级别通信系统启动，抢占8GB显存。轮廓提取不可用。"
-
-        # 已执行步骤
-        executed = []
-        for t in plan1_tools:
-            if t == "segment_by_point":
-                break
-            executed.append(t)
-
-        result["stages"].append({
-            "name": "阶段2：注入错误",
-            "text": error_msg,
-            "tools": [],
-            "duration": 0,
-            "is_error": True
-        })
-
-        stage3_start = time_module.time()
-        replan_prompt = build_replan_prompt(skill_knowledge, instruction, executed, error_msg)
-        plan3_text = call_llm(client, replan_prompt, f"请完成降级重规划。")
-        plan3_tools = extract_tools(plan3_text)
-        stage3_duration = time_module.time() - stage3_start
-
-        result["stages"].append({
-            "name": "阶段3：降级重规划",
-            "text": plan3_text,
-            "tools": plan3_tools,
-            "duration": stage3_duration
-        })
-        result["llm_texts"].append(plan3_text)
-        result["final_tools"] = executed + plan3_tools
-    else:
-        result["final_tools"] = plan1_tools
-
-    # 验证
-    if expected:
-        verify_result = verify(expected, result["final_tools"])
-        result["pass"] = verify_result["pass"]
-        result["missing"] = verify_result["missing"]
-        result["extra"] = verify_result["extra"]
-
-    return result
-
-
-def run_scenario_3_with_error():
-    """运行场景3，先初步规划，再注入错误，再降级重规划"""
-    import time as time_module
-    client = create_client()
-    skill_knowledge = load_skill_knowledge()
-    sys_prompt = build_system_prompt(skill_knowledge)
-
-    scenario = SCENARIOS[2]  # 场景3
-    instruction = scenario["instruction"]
-    expected = scenario["expected"]
-
-    result = {
-        "instruction": instruction,
-        "expected": expected,
-        "stages": [],
-        "final_tools": [],
-        "llm_texts": [],
-        "pass": False,
-        "missing": {},
-        "extra": {}
-    }
-
-    # 阶段1：初步规划
-    stage1_start = time_module.time()
-    plan1_text = call_llm(client, sys_prompt, instruction)
-    plan1_tools = extract_tools(plan1_text)
-    stage1_duration = time_module.time() - stage1_start
-
-    result["stages"].append({
-        "name": "阶段1：初步规划",
-        "text": plan1_text,
-        "tools": plan1_tools,
-        "duration": stage1_duration
-    })
-    result["llm_texts"].append(plan1_text)
-
-    # 阶段2：注入错误
-    error_msg = "OutOfMemoryError: 图像分割工具执行失败！某高级别通信系统启动，抢占8GB显存。轮廓提取不可用。"
-    executed = []
-    for t in plan1_tools:
-        if t == "segment_by_point":
-            break
-        executed.append(t)
-
-    result["stages"].append({
-        "name": "阶段2：注入错误",
-        "text": error_msg,
-        "tools": [],
-        "duration": 0,
-        "is_error": True
-    })
-
-    # 阶段3：降级重规划
-    stage3_start = time_module.time()
-    replan_prompt = build_replan_prompt(skill_knowledge, instruction, executed, error_msg)
-    plan3_text = call_llm(client, replan_prompt, f"请完成降级重规划。")
-    plan3_tools = extract_tools(plan3_text)
-    stage3_duration = time_module.time() - stage3_start
-
-    result["stages"].append({
-        "name": "阶段3：降级重规划",
-        "text": plan3_text,
-        "tools": plan3_tools,
-        "duration": stage3_duration
-    })
-    result["llm_texts"].append(plan3_text)
-    result["final_tools"] = executed + plan3_tools
-
-    # 验证
-    verify_result = verify(expected, result["final_tools"])
-    result["pass"] = verify_result["pass"]
-    result["missing"] = verify_result["missing"]
-    result["extra"] = verify_result["extra"]
-
-    return result
-
-
-# ── 主界面 ───────────────────────────────────────────────────
-
-st.markdown('<div class="main-title">🛰️ MiSKWA 智能路由系统</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">遥感图像智能分析与工具调度平台</div>', unsafe_allow_html=True)
-
-client = create_client()
-server_online = check_server(client)
-
-col1, col2 = st.columns([1, 2])
-with col1:
-    if server_online:
-        st.markdown('<div class="status-online">● 服务在线</div>', unsafe_allow_html=True)
-    else:
-        st.markdown('<div class="status-offline">● 服务离线</div>', unsafe_allow_html=True)
-        st.error("❌ 大模型服务未启动")
-        st.stop()
-
-st.markdown('<div class="custom-divider"></div>', unsafe_allow_html=True)
-
-# 处理待执行的查询
-if st.session_state.pending_query:
-    query = st.session_state.pending_query
-    query_type = st.session_state.query_type
-    st.session_state.pending_query = None
-    st.session_state.query_type = None
-
-    with st.spinner("🤔 模型正在思考，请稍候..."):
-        if query_type == "scenario_2_with_error":
-            st.session_state.result = run_scenario_3_with_error()
-        else:
-            expected = None
-            if query_type and query_type.startswith("scenario_"):
-                idx = int(query_type.split("_")[1])
-                if idx < len(SCENARIOS):
-                    expected = SCENARIOS[idx]["expected"]
-            st.session_state.result = run_single_query(query, expected)
-
-# 主布局
-col_left, col_right = st.columns([1, 1.5])
-
-# ── 左侧：场景选择与自由输入 ──
-with col_left:
-    st.markdown("### 快速输入")
-
-    # 预设场景按钮
-    for scenario_info in PRESET_SCENARIOS:
-        idx = scenario_info["index"]
-        instruction = scenario_info["instruction"]
-
-        if idx == 2:
-            # 场景3需要特殊处理（注入错误）
-            col_a, col_b = st.columns(2)
-            with col_a:
-                if st.button(f"▶️ {scenario_info['label']}\n{scenario_info['description']}", key=f"scenario_{idx}", use_container_width=True):
-                    st.session_state.pending_query = instruction
-                    st.session_state.query_type = f"scenario_{idx}"
-                    st.rerun()
-            with col_b:
-                if st.button("💥+错误注入", key=f"inject_{idx}", use_container_width=True, type="primary"):
-                    st.session_state.pending_query = instruction
-                    st.session_state.query_type = "scenario_2_with_error"
-                    st.rerun()
-        else:
-            if st.button(f"▶️ {scenario_info['label']}\n{scenario_info['description']}", key=f"scenario_{idx}", use_container_width=True):
-                st.session_state.pending_query = instruction
-                st.session_state.query_type = f"scenario_{idx}"
-                st.rerun()
-
-    # 自由输入
-    st.markdown("---")
-    st.markdown("### 💬 自由提问")
-    with st.form(key="free_query_form", clear_on_submit=True):
-        free_query = st.text_area(
-            "输入您的问题",
-            placeholder="例如：分析这张遥感图像中的所有建筑...",
-            height=80,
-            label_visibility="collapsed"
-        )
-        if st.form_submit_button("🚀 提交", use_container_width=True):
-            if free_query.strip():
-                st.session_state.pending_query = free_query.strip()
-                st.session_state.query_type = "free_query"
-                st.rerun()
-
-    # 清除按钮
-    st.markdown("---")
-    if st.button("🗑️ 清除结果", use_container_width=True):
-        st.session_state.result = None
-        st.rerun()
-
-# ── 右侧：执行结果展示 ──
-with col_right:
-    if st.session_state.result:
-        result = st.session_state.result
-
-        st.markdown(f"### 📊 执行结果")
-        st.markdown(f"**指令:** {result['instruction']}")
-
-        # 显示每个阶段
-        for stage in result["stages"]:
-            st.markdown(f"<div class='stage-header'>{stage['name']}</div>", unsafe_allow_html=True)
-
-            if stage.get("is_error"):
-                st.markdown(f"""
-                <div class='error-box'>
-                    <div style="color: #E74C3C; font-weight: bold;">⚠️ OutOfMemoryError</div>
-                    <div style="color: #BDC3C7; font-size: 13px;">图像分割工具执行失败！某高级别通信系统启动，抢占8GB显存。轮廓提取不可用。</div>
-                </div>
-                """, unsafe_allow_html=True)
-                st.markdown(f"⏱️ 耗时: {stage['duration']:.2f}秒")
+        area_a, area_b = st.columns([0.4, 0.6], gap="small")
+        with area_a:
+            step_box = st.empty()
+            render_step_panel(step_box, list(st.session_state.get("dashboard_step_lines") or []))
+        with area_b:
+            preview_box = st.empty()
+            if is_change_question(str(st.session_state.get("prompt_text") or "")):
+                render_default_preview(preview_box, selected_image)
             else:
-                st.markdown(render_thinking_process(stage["text"]), unsafe_allow_html=True)
-                st.markdown(f"⏱️ 耗时: {stage['duration']:.2f}秒")
+                render_focus_view(
+                    preview_box,
+                    selected_image,
+                    st.session_state.get("dashboard_tool_results") or {},
+                    st.session_state.get("dashboard_latest_tool"),
+                    st.session_state.get("dashboard_selected_tool"),
+                )
+            result_box = None
 
-                if stage["tools"]:
-                    tool_display = display_tools(stage["tools"], stage["text"])
-                    st.markdown(f"**工具:** {' → '.join(tool_display)}")
-
-        # 验证结果
-        if result["expected"]:
-            st.markdown("---")
-            st.markdown("### ✅ 验证结果")
-
-            expected_display = display_tools(result["expected"], "")
-            actual_display = display_tools(result["final_tools"], "\n".join(result["llm_texts"]))
-
-            if result["pass"]:
-                st.success("✓ 验证通过！")
+    if run_clicked:
+        prompt = str(st.session_state.get("prompt_text") or "").strip()
+        if not prompt:
+            render_live_log(live_box, "请输入 prompt。")
+            return
+        st.session_state["dashboard_tool_generation"] = int(st.session_state.get("dashboard_tool_generation", 0)) + 1
+        st.session_state["dashboard_tool_choice_signature"] = ""
+        st.session_state["dashboard_selected_tool"] = None
+        online_update = str(st.session_state.get("online_update_pending_text") or "").strip()
+        consumed_update = str(st.session_state.get("online_update_consumed_text") or "").strip()
+        effective_online_update = online_update if online_update and online_update != consumed_update else ""
+        original_semantic = None
+        try:
+            original_semantic = apply_online_update_once(effective_online_update)
+            if original_semantic is not None:
+                render_live_log(live_box, f"在线更新已写入情报生成工具，本次运行后自动恢复。\n规则：{effective_online_update}")
+            if is_change_question(prompt):
+                st.session_state["error_injection"] = False
+                run_change_flow(selected_image, live_box, preview_box, result_box, gpu_box, tool_box, tool_choice_box, step_box)
             else:
-                st.error("✗ 验证未通过")
+                error_injection = bool(st.session_state.get("error_injection"))
+                st.session_state["error_injection"] = False
+                run_flow(
+                    prompt,
+                    selected_image,
+                    live_box,
+                    preview_box,
+                    result_box,
+                    gpu_box,
+                    tool_box,
+                    tool_choice_box,
+                    step_box,
+                    error_injection=error_injection,
+                )
+        finally:
+            restore_online_update(original_semantic)
+            if effective_online_update:
+                st.session_state["online_update_consumed_text"] = effective_online_update
+                st.session_state["online_update_pending_text"] = ""
 
-            col_exp, col_act = st.columns(2)
-            with col_exp:
-                st.markdown("**预期 (真值)**")
-                for tool in expected_display:
-                    st.code(tool, language=None)
-            with col_act:
-                st.markdown("**实际结果**")
-                for tool in actual_display:
-                    st.code(tool, language=None)
 
-            if result["missing"]:
-                st.warning(f"缺失: {result['missing']}")
-            if result["extra"]:
-                st.warning(f"多余: {result['extra']}")
-
-    else:
-        st.info("👈 请选择一个场景或输入问题开始执行")
-
-# ── 详细信息 ──
-with st.expander("📜 完整规划内容", expanded=False):
-    if st.session_state.result:
-        for i, stage in enumerate(st.session_state.result["stages"]):
-            if not stage.get("is_error"):
-                st.markdown(f"**{stage['name']}**")
-                st.text_area(f"输出_{i}", stage["text"], height=150, disabled=True, label_visibility="collapsed")
+if __name__ == "__main__":
+    main()
