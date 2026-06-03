@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import base64
 import json
 import random
 import re
@@ -13,7 +14,15 @@ import psutil
 import streamlit as st
 
 from change_detection_backend import CHANGE_QUESTION, is_change_question, run_change_detection, scenario_for_image
-from run_agent_backend import DEMO_IMAGES, LONG_QUESTION, SHORT_QUESTION, artifact_paths, run_agent
+from long_zs_test import extract_json_payload
+from run_agent_backend import (
+    DEMO_IMAGES,
+    LONG_QUESTION,
+    SHORT_QUESTION,
+    TOOL_ALIASES,
+    artifact_paths,
+    run_agent,
+)
 
 APP_TITLE = "分析智能体"
 IMAGE_ROOT = Path("/root/autodl-tmp/code/agent/test_imgs")
@@ -72,11 +81,12 @@ def css() -> None:
         div[data-testid="stVerticalBlock"] { gap: 0.45rem; }
         div[data-testid="stHorizontalBlock"] { gap: 0 !important; }
         .panel-title {
-            height: 22px;
+            height: 20px;
             font-weight: 650;
             font-size: 0.86rem;
-            margin: 0;
+            margin: 0 0 0.35rem;
             color: #d9e6f5;
+            line-height: 20px;
             letter-spacing: 0;
         }
         .block-container > div > div > div[data-testid="stHorizontalBlock"] > div:first-child {
@@ -95,7 +105,13 @@ def css() -> None:
         .right-divider {
             height: 1px;
             background: #253241;
-            margin: 0.55rem 0;
+            margin: 0.45rem 0;
+        }
+        .bottom-spacer {
+            height: 0.9rem;
+        }
+        .after-gpu-gap {
+            height: 0.55rem;
         }
         .logbox {
             height: calc(100vh - 280px);
@@ -114,6 +130,13 @@ def css() -> None:
             margin: 0;
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         }
+        .left-logbox {
+            height: clamp(242px, 46vh, 418px);
+            margin-bottom: 1.4rem;
+        }
+        .left-log-spacer {
+            height: 0.45rem;
+        }
         .resultbox {
             height: calc(100vh - 285px);
             overflow-y: auto;
@@ -126,21 +149,23 @@ def css() -> None:
             line-height: 1.65;
         }
         .metricbox {
-            height: 54px;
+            height: 36px;
             overflow: hidden;
-            border: 1px solid #1d4f62;
+            border: 1px solid #2a3746;
             border-radius: 6px;
-            padding: 0.42rem 0.72rem;
-            background: linear-gradient(90deg, #0f3d4b 0%, #123f5d 52%, #1f5d69 100%);
-            color: #f3fbff;
-            font-size: 0.86rem;
-            line-height: 1.28;
-            box-shadow: inset 0 1px 0 rgba(255,255,255,0.14);
+            padding: 0 0.7rem;
+            background: #111a24;
+            color: #d8e4f0;
+            font-size: 0.8rem;
+            line-height: 34px;
+            box-shadow: inset 0 1px 0 rgba(255,255,255,0.05);
         }
         .metricbox pre {
             margin: 0;
-            color: #f3fbff;
-            white-space: pre-wrap;
+            color: #d8e4f0;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         }
         .inject-state {
@@ -159,27 +184,30 @@ def css() -> None:
             color: #fff7ed;
             font-weight: 650;
         }
-        .tool-grid {
-            height: 16vh;
-            min-height: 96px;
-            max-height: 145px;
+        .tool-chain {
+            height: 15vh;
+            min-height: 112px;
+            max-height: 126px;
             overflow-y: auto;
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 0.55rem;
-            padding-right: 0.2rem;
+            display: flex;
+            flex-wrap: wrap;
+            align-content: flex-start;
+            gap: 0.42rem 0.34rem;
+            padding: 0.2rem 0.2rem 0 0;
         }
         .tool-card {
-            min-height: 48px;
-            border: 1px solid #324356;
+            width: 138px;
+            height: 38px;
+            min-height: 38px;
+            border: 1px solid #344253;
             border-radius: 6px;
             background: #101821;
             color: #d8e5f2;
-            padding: 0.5rem 0.55rem;
+            padding: 0.28rem 0.42rem;
             display: flex;
             flex-direction: column;
             justify-content: center;
-            gap: 0.18rem;
+            gap: 0.08rem;
             box-shadow: inset 0 1px 0 rgba(255,255,255,0.04);
         }
         .tool-card.running {
@@ -188,7 +216,7 @@ def css() -> None:
             box-shadow: 0 0 14px rgba(34, 211, 238, 0.55), inset 0 1px 0 rgba(255,255,255,0.1);
             animation: toolPulse 0.9s ease-in-out infinite alternate;
         }
-        .tool-card.done {
+        .tool-card.completed {
             border-color: #2fb981;
             background: #0f2a22;
             color: #e8fff6;
@@ -199,48 +227,64 @@ def css() -> None:
             color: #fff1f2;
         }
         .tool-name {
-            font-size: 0.84rem;
+            font-size: 0.76rem;
             font-weight: 650;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
         .tool-status {
-            font-size: 0.72rem;
+            font-size: 0.65rem;
             color: #9fb1c3;
+            line-height: 1;
+        }
+        .tool-arrow {
+            width: 16px;
+            height: 38px;
+            color: #718093;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.82rem;
+            flex: 0 0 16px;
         }
         @keyframes toolPulse {
             from { box-shadow: 0 0 8px rgba(34, 211, 238, 0.35); }
             to { box-shadow: 0 0 20px rgba(34, 211, 238, 0.85); }
         }
         .stepbox {
-            height: calc(100vh - 295px);
+            height: calc(100vh - 340px);
             overflow-y: auto;
             border: 1px solid #263545;
             border-radius: 6px;
             background: #0d141d;
             color: #d8e5f2;
-            padding: 0.65rem;
+            padding: 0.78rem;
             font-size: 0.82rem;
             line-height: 1.5;
+            box-sizing: border-box;
         }
         .step-line {
             padding: 0.38rem 0;
             border-bottom: 1px solid rgba(148, 163, 184, 0.16);
         }
         .preview-frame {
-            height: calc(100vh - 295px);
-            overflow-y: auto;
+            height: calc(100vh - 340px);
+            overflow: hidden;
             border: 1px solid #263545;
             border-radius: 6px;
             background: #070b10;
-            padding: 0.55rem;
+            padding: 0.7rem;
+            box-sizing: border-box;
+            display: flex;
+            align-items: center;
+            justify-content: center;
         }
-        div[data-testid="stImage"] img {
-            max-height: calc(100vh - 328px);
-            width: auto !important;
+        .preview-frame img {
+            max-height: calc(100vh - 382px);
             max-width: 100%;
             object-fit: contain;
+            display: block;
         }
         .preview-text {
             height: 100%;
@@ -249,6 +293,7 @@ def css() -> None:
             font-size: 0.95rem;
             line-height: 1.65;
             white-space: pre-wrap;
+            width: 100%;
         }
         .empty-note {
             color: #8fa3b8;
@@ -265,12 +310,12 @@ def css() -> None:
         }
         .stButton > button {
             border-radius: 6px;
-            min-height: 1.9rem;
-            padding: 0.2rem 0.45rem;
-            font-size: 0.78rem;
+            min-height: 1.55rem;
+            padding: 0.1rem 0.35rem;
+            font-size: 0.72rem;
         }
         @media (max-width: 1100px) {
-            .tool-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .tool-card { width: 122px; }
         }
         </style>
         """,
@@ -278,9 +323,14 @@ def css() -> None:
     )
 
 
-def render_log(container: Any, text: str) -> None:
+def render_log(container: Any, text: str, class_name: str = "logbox left-logbox") -> None:
     safe = html.escape(text or "")
-    container.markdown(f"<div class='logbox'><pre>{safe}</pre></div>", unsafe_allow_html=True)
+    container.markdown(f"<div class='{html.escape(class_name)}'><pre>{safe}</pre></div>", unsafe_allow_html=True)
+
+
+def render_live_log(container: Any, text: str) -> None:
+    st.session_state["dashboard_live_log"] = text
+    render_log(container, text)
 
 
 def render_result(container: Any, text: str) -> None:
@@ -328,20 +378,24 @@ def summarize_step(tool: str, result: Mapping[str, Any], summary: Mapping[str, A
 
 
 def render_tool_panel(container: Any, tools: list[str], statuses: Mapping[str, str]) -> None:
-    cards = []
+    nodes = []
     status_labels = {
         "pending": "等待",
         "running": "运行中",
-        "done": "已完成",
+        "completed": "已完成",
         "failed": "失败",
     }
     if not tools:
-        cards.append("<div class='empty-note'>等待 router 规划工具链。</div>")
-    for tool in tools:
+        nodes.append("<div class='empty-note'>等待 router 规划工具链。</div>")
+    for index, tool in enumerate(tools):
         status = statuses.get(tool, "pending")
+        if status == "done":
+            status = "completed"
         safe_name = html.escape(tool_label(tool))
         safe_status = html.escape(status_labels.get(status, status))
-        cards.append(
+        if index:
+            nodes.append("<div class='tool-arrow'>→</div>")
+        nodes.append(
             f"<div class='tool-card {html.escape(status)}'>"
             f"<div class='tool-name' title='{safe_name}'>{safe_name}</div>"
             f"<div class='tool-status'>{safe_status}</div>"
@@ -349,9 +403,110 @@ def render_tool_panel(container: Any, tools: list[str], statuses: Mapping[str, s
         )
     container.markdown(
         "<div class='panel-title'>工具展示区</div>"
-        f"<div class='tool-grid'>{''.join(cards)}</div>",
+        f"<div class='tool-chain'>{''.join(nodes)}</div>",
         unsafe_allow_html=True,
     )
+
+
+def canonical_tool(tool: str) -> str:
+    return TOOL_ALIASES.get(tool, tool)
+
+
+def tools_from_router_text(text: str) -> list[str]:
+    try:
+        payload = extract_json_payload(text)
+    except Exception:
+        return []
+    calls = payload.get("c")
+    if not isinstance(calls, list):
+        return []
+    tools: list[str] = []
+    for call in calls:
+        if not isinstance(call, list) or not call:
+            return []
+        raw_tool = call[0]
+        if not isinstance(raw_tool, str) or not raw_tool.strip():
+            return []
+        tools.append(canonical_tool(raw_tool.strip()))
+    return tools
+
+
+def image_data_uri(path: Path) -> str | None:
+    suffix = path.suffix.lower().lstrip(".")
+    mime = "jpeg" if suffix in {"jpg", "jpeg"} else suffix
+    if mime not in {"jpeg", "png", "webp", "bmp", "gif"}:
+        return None
+    try:
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    except OSError:
+        return None
+    return f"data:image/{mime};base64,{encoded}"
+
+
+def change_view_items(image: str, result: Mapping[str, Any] | None = None, final_text: str = "") -> list[dict[str, str]]:
+    scenario = scenario_for_image(image)
+    before = str(scenario["before"]) if scenario else image
+    after = str(scenario["after"]) if scenario else image
+    artifacts = {str(item.get("role")): str(item.get("path")) for item in (result or {}).get("artifacts") or [] if item.get("path")}
+    return [
+        {"key": "before_original", "label": "前时相原图", "type": "image", "path": before},
+        {"key": "after_original", "label": "后时相原图", "type": "image", "path": after},
+        {
+            "key": "before_segmentation",
+            "label": "前时相分割图",
+            "type": "image",
+            "path": artifacts.get("before_segmentation", ""),
+        },
+        {
+            "key": "after_segmentation",
+            "label": "后时相分割图",
+            "type": "image",
+            "path": artifacts.get("after_segmentation", ""),
+        },
+        {"key": "change_detection", "label": "变化图", "type": "image", "path": artifacts.get("change_detection", "")},
+        {"key": "conclusion", "label": "文字结论", "type": "text", "text": final_text},
+    ]
+
+
+def render_change_choice_buttons(container: Any, items: list[dict[str, str]]) -> None:
+    generation = int(st.session_state.get("dashboard_change_generation", 0))
+    with container.container():
+        cols = st.columns(3, gap="small")
+        for index, item in enumerate(items):
+            has_content = bool(item.get("text") if item.get("type") == "text" else item.get("path"))
+            with cols[index % 3]:
+                if st.button(
+                    item["label"],
+                    key=f"change_view_{generation}_{item['key']}",
+                    use_container_width=True,
+                    disabled=not has_content,
+                ):
+                    st.session_state["dashboard_change_selected"] = item["key"]
+
+
+def render_change_focus_view(container: Any, items: list[dict[str, str]], selected_key: str | None) -> None:
+    selected = next((item for item in items if item["key"] == selected_key), None)
+    if selected is None or not (selected.get("text") or selected.get("path")):
+        selected = next((item for item in items if item.get("path") or item.get("text")), None)
+
+    with container.container():
+        st.markdown("<div class='panel-title'>图像展示区</div>", unsafe_allow_html=True)
+        if not selected:
+            st.markdown("<div class='preview-frame'><div class='empty-note'>等待变化检测结果。</div></div>", unsafe_allow_html=True)
+            return
+        if selected.get("type") == "text":
+            st.markdown(
+                f"<div class='preview-frame'><div class='preview-text'>{html.escape(selected.get('text') or '')}</div></div>",
+                unsafe_allow_html=True,
+            )
+            return
+        path = Path(selected.get("path") or "")
+        uri = image_data_uri(path) if path.exists() else None
+        if uri:
+            caption = html.escape(selected["label"])
+            st.markdown(f"<div class='preview-frame'><img src='{uri}' alt='{caption}' title='{caption}'></div>", unsafe_allow_html=True)
+        else:
+            st.markdown("<div class='preview-frame'><div class='empty-note'>该结果尚未生成。</div></div>", unsafe_allow_html=True)
 
 
 def render_step_panel(container: Any, lines: list[str]) -> None:
@@ -386,9 +541,26 @@ def render_focus_view(
                 unsafe_allow_html=True,
             )
         elif paths:
-            st.image(str(paths[-1]), caption=f"{tool_label(tool or '')}: {paths[-1].name}", use_container_width=True)
+            uri = image_data_uri(paths[-1])
+            caption = html.escape(f"{tool_label(tool or '')}: {paths[-1].name}")
+            if uri:
+                st.markdown(
+                    f"<div class='preview-frame'><img src='{uri}' alt='{caption}' title='{caption}'></div>",
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.image(str(paths[-1]), caption=f"{tool_label(tool or '')}: {paths[-1].name}", use_container_width=True)
         else:
-            render_default_preview(st, selected_image)
+            path = Path(selected_image)
+            uri = image_data_uri(path) if path.exists() else None
+            if uri:
+                caption = html.escape(path.name)
+                st.markdown(
+                    f"<div class='preview-frame'><img src='{uri}' alt='{caption}' title='{caption}'></div>",
+                    unsafe_allow_html=True,
+                )
+            else:
+                render_default_preview(st, selected_image)
 
 
 def router_candidate_pids() -> set[int]:
@@ -455,10 +627,10 @@ def gpu_summary() -> str:
 
     pid_line = " ".join((router_pids or app_pids)[:3])
     title = "Router GPU" if router_pids else "GPU 进程" if app_pids else "GPU 总览"
-    rows = [f"{title}  更新 {stamp}", f"利用率 {util}%   显存 {display_used}/{cap} MiB"]
+    parts = [title, f"更新 {stamp}", f"利用率 {util}%", f"显存 {display_used}/{cap} MiB"]
     if pid_line:
-        rows.append(pid_line)
-    return "\n".join(rows)
+        parts.append(pid_line)
+    return "   ".join(parts)
 
 
 def render_gpu(container: Any) -> None:
@@ -565,6 +737,7 @@ def run_flow(
     result_box: Any,
     gpu_box: Any,
     tool_box: Any,
+    tool_choice_box: Any,
     step_box: Any,
     *,
     error_injection: bool = False,
@@ -574,6 +747,8 @@ def run_flow(
     step_lines: list[str] = []
     tool_results: dict[str, Mapping[str, Any]] = {}
     latest_tool: str | None = None
+    router_text = ""
+    plan_rendered = False
 
     def sync_dashboard(selected_tool: str | None = None) -> None:
         st.session_state["dashboard_tools"] = tools
@@ -582,6 +757,7 @@ def run_flow(
         st.session_state["dashboard_tool_results"] = tool_results
         st.session_state["dashboard_latest_tool"] = latest_tool
         render_tool_panel(tool_box, tools, statuses)
+        render_tool_choice_buttons(tool_choice_box, tools)
         render_step_panel(step_box, step_lines)
         render_focus_view(preview_box, image, tool_results, latest_tool, selected_tool)
 
@@ -589,7 +765,7 @@ def run_flow(
     if error_injection:
         log = append_log(log, "注入：突发程序调用，显存不足。")
     log = append_log(log, "\n[预处理] 先读取图像基本信息。")
-    render_log(live_box, log)
+    render_live_log(live_box, log)
     render_result(result_box, "")
     render_gpu(gpu_box)
     sync_dashboard()
@@ -598,12 +774,23 @@ def run_flow(
     router_started = False
 
     def on_router_token(text: str) -> None:
-        nonlocal log, router_started
+        nonlocal log, router_started, router_text, plan_rendered
         if not router_started:
             log = append_log(log, "\n[router] 开始规划。")
             router_started = True
         log += text
-        render_log(live_box, log)
+        router_text += text
+        if not plan_rendered:
+            parsed_tools = tools_from_router_text(router_text)
+            if parsed_tools:
+                old_statuses = dict(statuses)
+                tools[:] = parsed_tools
+                statuses.clear()
+                statuses.update({tool: old_statuses.get(tool, "pending") for tool in tools})
+                st.session_state["dashboard_selected_tool"] = None
+                plan_rendered = True
+                sync_dashboard()
+        render_live_log(live_box, log)
 
     def on_step(event: Dict[str, Any]) -> None:
         nonlocal log, visual_artifacts, latest_tool
@@ -611,10 +798,11 @@ def run_flow(
         tool = str(event["tool"])
         result = event["result"]
         summary = event["summary"]
-        if tool not in tools:
+        if tool not in tools and plan_rendered:
             tools.append(tool)
+            statuses.setdefault(tool, "pending")
         statuses[tool] = "running"
-        render_tool_panel(tool_box, tools, statuses)
+        sync_dashboard()
         status = "完成" if result.get("ok") else "失败"
         if event.get("preprocess"):
             prefix = "[预处理]"
@@ -634,10 +822,10 @@ def run_flow(
         if result.get("error"):
             log = append_log(log, f"错误：{result['error']}")
         tool_results[tool] = result
-        statuses[tool] = "done" if result.get("ok") else "failed"
+        statuses[tool] = "completed" if result.get("ok") else "failed"
         latest_tool = tool
         step_lines.append(summarize_step(tool, result, summary))
-        render_log(live_box, log)
+        render_live_log(live_box, log)
         sync_dashboard()
         if tool == "intelligence_generation" and result.get("text"):
             render_result(result_box, str(result["text"]))
@@ -653,17 +841,14 @@ def run_flow(
         )
     except Exception as exc:
         log = append_log(log, f"\n[错误] 执行失败：{exc}")
-        render_log(live_box, log)
+        render_live_log(live_box, log)
         render_result(result_box, "执行失败。")
         step_lines.append(f"执行失败：{exc}")
         sync_dashboard()
         return
 
-    planned_tools = [str(call[0]) for call in record["plan"].get("c", []) if isinstance(call, list) and call]
-    for tool in planned_tools:
-        if tool not in tools:
-            tools.append(tool)
-            statuses.setdefault(tool, "pending")
+    if not plan_rendered:
+        step_lines.append("router JSON 解析失败：未展示工具链。")
     log = append_log(log, "\n[执行完成]")
     log = append_log(log, render_plan("", record["plan"]).strip())
     if record["visual_errors"]:
@@ -674,7 +859,7 @@ def run_flow(
     log = append_log(log, f"记录：{record['output_path']}")
     log = append_log(log, f"耗时：{record['elapsed_seconds']:.3f} 秒")
     log = append_log(log, f"状态：{'通过' if record['ok'] else '未通过'}")
-    render_log(live_box, log)
+    render_live_log(live_box, log)
     if record["final_text"]:
         render_result(result_box, record["final_text"])
     else:
@@ -690,6 +875,7 @@ def run_change_flow(
     result_box: Any,
     gpu_box: Any,
     tool_box: Any,
+    tool_choice_box: Any,
     step_box: Any,
 ) -> None:
     tools = ["change_detection"]
@@ -697,20 +883,28 @@ def run_change_flow(
     step_lines: list[str] = []
     tool_results: dict[str, Mapping[str, Any]] = {}
     latest_tool: str | None = None
+    change_result: Mapping[str, Any] | None = None
+    final_text = ""
 
     def sync_dashboard(selected_tool: str | None = None) -> None:
+        items = change_view_items(image, change_result, final_text)
+        if not st.session_state.get("dashboard_change_selected"):
+            st.session_state["dashboard_change_selected"] = "before_original"
+        st.session_state["dashboard_change_mode"] = True
+        st.session_state["dashboard_change_items"] = items
         st.session_state["dashboard_tools"] = tools
         st.session_state["dashboard_statuses"] = statuses
         st.session_state["dashboard_step_lines"] = step_lines
         st.session_state["dashboard_tool_results"] = tool_results
         st.session_state["dashboard_latest_tool"] = latest_tool
         render_tool_panel(tool_box, tools, statuses)
+        render_change_choice_buttons(tool_choice_box, items)
         render_step_panel(step_box, step_lines)
-        render_focus_view(preview_box, image, tool_results, latest_tool, selected_tool)
+        render_change_focus_view(preview_box, items, st.session_state.get("dashboard_change_selected"))
 
     log = f"问题：{CHANGE_QUESTION}\n图像：{image}\n"
     visual_artifacts: list[tuple[str, Path]] = []
-    render_log(live_box, log)
+    render_live_log(live_box, log)
     render_result(result_box, "")
     render_gpu(gpu_box)
     sync_dashboard()
@@ -718,10 +912,10 @@ def run_change_flow(
     def on_token(text: str) -> None:
         nonlocal log
         log += text
-        render_log(live_box, log)
+        render_live_log(live_box, log)
 
     def on_step(event: Dict[str, Any]) -> None:
-        nonlocal log, visual_artifacts, latest_tool
+        nonlocal log, visual_artifacts, latest_tool, change_result
         result = event["result"]
         summary = event["summary"]
         statuses["change_detection"] = "running"
@@ -738,10 +932,11 @@ def run_change_flow(
         if result.get("error"):
             log = append_log(log, f"错误：{result['error']}")
         tool_results["change_detection"] = result
-        statuses["change_detection"] = "done" if result.get("ok") else "failed"
+        change_result = result
+        statuses["change_detection"] = "completed" if result.get("ok") else "failed"
         latest_tool = "change_detection"
         step_lines.append(summarize_step("change_detection", result, summary))
-        render_log(live_box, log)
+        render_live_log(live_box, log)
         sync_dashboard()
         render_gpu(gpu_box)
 
@@ -749,20 +944,21 @@ def run_change_flow(
         record = run_change_detection(image, on_token=on_token, on_step=on_step)
     except Exception as exc:
         log = append_log(log, f"\n[错误] 变化检测失败：{exc}")
-        render_log(live_box, log)
+        render_live_log(live_box, log)
         render_result(result_box, "变化检测失败。")
         statuses["change_detection"] = "failed"
         step_lines.append(f"变化检测失败：{exc}")
         sync_dashboard()
         return
 
+    final_text = str(record.get("final_text") or "未生成最终结果。")
     log = append_log(log, "\n[执行完成]")
     log = append_log(log, f"场景：{record['scenario']}")
     log = append_log(log, f"记录：{record['output_path']}")
     log = append_log(log, f"耗时：{record['elapsed_seconds']:.3f} 秒")
     log = append_log(log, f"状态：{'通过' if record['ok'] else '未通过'}")
-    render_log(live_box, log)
-    render_result(result_box, record.get("final_text") or "未生成最终结果。")
+    render_live_log(live_box, log)
+    render_result(result_box, final_text)
     sync_dashboard()
     render_gpu(gpu_box)
 
@@ -781,14 +977,22 @@ def submit_online_update() -> None:
     st.session_state["online_update_pending_text"] = str(st.session_state.get("online_update_text") or "").strip()
 
 
-def render_tool_choice_buttons(tools: list[str]) -> None:
+def render_tool_choice_buttons(container: Any, tools: list[str], *, force: bool = False) -> None:
     if not tools:
+        container.empty()
+        st.session_state["dashboard_tool_choice_signature"] = ""
         return
-    cols = st.columns(min(4, len(tools)), gap="small")
-    for index, tool in enumerate(tools):
-        with cols[index % len(cols)]:
-            if st.button(tool_label(tool), key=f"tool_select_{index}_{tool}", use_container_width=True):
-                st.session_state["dashboard_selected_tool"] = tool
+    generation = int(st.session_state.get("dashboard_tool_generation", 0))
+    signature = f"{generation}|" + "|".join(tools)
+    if not force and st.session_state.get("dashboard_tool_choice_signature") == signature:
+        return
+    st.session_state["dashboard_tool_choice_signature"] = signature
+    with container.container():
+        cols = st.columns(min(4, len(tools)), gap="small")
+        for index, tool in enumerate(tools):
+            with cols[index % len(cols)]:
+                if st.button(tool_label(tool), key=f"tool_select_{generation}_{index}_{tool}", use_container_width=True):
+                    st.session_state["dashboard_selected_tool"] = tool
 
 
 def main() -> None:
@@ -819,6 +1023,20 @@ def main() -> None:
         st.session_state["dashboard_latest_tool"] = None
     if "dashboard_selected_tool" not in st.session_state:
         st.session_state["dashboard_selected_tool"] = None
+    if "dashboard_live_log" not in st.session_state:
+        st.session_state["dashboard_live_log"] = "等待运行。"
+    if "dashboard_tool_choice_signature" not in st.session_state:
+        st.session_state["dashboard_tool_choice_signature"] = ""
+    if "dashboard_tool_generation" not in st.session_state:
+        st.session_state["dashboard_tool_generation"] = 0
+    if "dashboard_change_mode" not in st.session_state:
+        st.session_state["dashboard_change_mode"] = False
+    if "dashboard_change_items" not in st.session_state:
+        st.session_state["dashboard_change_items"] = []
+    if "dashboard_change_selected" not in st.session_state:
+        st.session_state["dashboard_change_selected"] = None
+    if "dashboard_change_generation" not in st.session_state:
+        st.session_state["dashboard_change_generation"] = 0
 
     left, right = st.columns([0.28, 0.72], gap="small")
     image_options = [str(path) for path in list_images()]
@@ -867,21 +1085,27 @@ def main() -> None:
         state_class = "inject-state active" if st.session_state.get("error_injection") else "inject-state"
         state_text = "内存占用注入：已触发，下次运行生效" if st.session_state.get("error_injection") else "内存占用注入：未触发"
         st.markdown(f"<div class='{state_class}'>{state_text}</div>", unsafe_allow_html=True)
+        st.markdown("<div class='left-log-spacer'></div>", unsafe_allow_html=True)
         st.markdown("<div class='panel-title'>实时输出</div>", unsafe_allow_html=True)
         live_box = st.empty()
-        render_log(live_box, "等待运行。")
+        render_log(live_box, str(st.session_state.get("dashboard_live_log") or "等待运行。"))
 
     with right:
-        st.markdown("<div class='panel-title'>GPU</div>", unsafe_allow_html=True)
         gpu_box = st.empty()
         render_gpu_fragment(gpu_box)
+        st.markdown("<div class='after-gpu-gap'></div>", unsafe_allow_html=True)
         st.markdown("<div class='right-divider'></div>", unsafe_allow_html=True)
 
         tool_box = st.empty()
+        tool_choice_box = st.empty()
         current_tools = list(st.session_state.get("dashboard_tools") or [])
         render_tool_panel(tool_box, current_tools, st.session_state.get("dashboard_statuses") or {})
-        render_tool_choice_buttons(current_tools)
+        if st.session_state.get("dashboard_change_mode"):
+            render_change_choice_buttons(tool_choice_box, list(st.session_state.get("dashboard_change_items") or []))
+        else:
+            render_tool_choice_buttons(tool_choice_box, current_tools, force=True)
         st.markdown("<div class='right-divider'></div>", unsafe_allow_html=True)
+        st.markdown("<div class='bottom-spacer'></div>", unsafe_allow_html=True)
 
         area_a, area_b = st.columns([0.4, 0.6], gap="small")
         with area_a:
@@ -889,21 +1113,31 @@ def main() -> None:
             render_step_panel(step_box, list(st.session_state.get("dashboard_step_lines") or []))
         with area_b:
             preview_box = st.empty()
-            render_focus_view(
-                preview_box,
-                selected_image,
-                st.session_state.get("dashboard_tool_results") or {},
-                st.session_state.get("dashboard_latest_tool"),
-                st.session_state.get("dashboard_selected_tool"),
-            )
+            if st.session_state.get("dashboard_change_mode"):
+                render_change_focus_view(
+                    preview_box,
+                    list(st.session_state.get("dashboard_change_items") or []),
+                    st.session_state.get("dashboard_change_selected"),
+                )
+            else:
+                render_focus_view(
+                    preview_box,
+                    selected_image,
+                    st.session_state.get("dashboard_tool_results") or {},
+                    st.session_state.get("dashboard_latest_tool"),
+                    st.session_state.get("dashboard_selected_tool"),
+                )
             result_box = None
 
     if run_clicked:
         prompt = str(st.session_state.get("prompt_text") or "").strip()
         if not prompt:
-            render_log(live_box, "请输入 prompt。")
+            render_live_log(live_box, "请输入 prompt。")
             return
+        st.session_state["dashboard_tool_generation"] = int(st.session_state.get("dashboard_tool_generation", 0)) + 1
+        st.session_state["dashboard_tool_choice_signature"] = ""
         st.session_state["dashboard_selected_tool"] = None
+        st.session_state["dashboard_change_selected"] = None
         online_update = str(st.session_state.get("online_update_pending_text") or "").strip()
         consumed_update = str(st.session_state.get("online_update_consumed_text") or "").strip()
         effective_online_update = online_update if online_update and online_update != consumed_update else ""
@@ -911,11 +1145,18 @@ def main() -> None:
         try:
             original_semantic = apply_online_update_once(effective_online_update)
             if original_semantic is not None:
-                render_log(live_box, f"在线更新已写入情报生成工具，本次运行后自动恢复。\n规则：{effective_online_update}")
+                render_live_log(live_box, f"在线更新已写入情报生成工具，本次运行后自动恢复。\n规则：{effective_online_update}")
             if is_change_question(prompt):
                 st.session_state["error_injection"] = False
-                run_change_flow(selected_image, live_box, preview_box, result_box, gpu_box, tool_box, step_box)
+                st.session_state["dashboard_change_generation"] = int(st.session_state.get("dashboard_change_generation", 0)) + 1
+                st.session_state["dashboard_change_mode"] = True
+                st.session_state["dashboard_change_items"] = change_view_items(selected_image)
+                st.session_state["dashboard_change_selected"] = "before_original"
+                run_change_flow(selected_image, live_box, preview_box, result_box, gpu_box, tool_box, tool_choice_box, step_box)
             else:
+                st.session_state["dashboard_change_mode"] = False
+                st.session_state["dashboard_change_items"] = []
+                st.session_state["dashboard_change_selected"] = None
                 error_injection = bool(st.session_state.get("error_injection"))
                 st.session_state["error_injection"] = False
                 run_flow(
@@ -926,6 +1167,7 @@ def main() -> None:
                     result_box,
                     gpu_box,
                     tool_box,
+                    tool_choice_box,
                     step_box,
                     error_injection=error_injection,
                 )
