@@ -19,6 +19,8 @@ from long_zs_test import extract_json_payload
 from run_agent_backend import (
     DEMO_IMAGES,
     LONG_QUESTION,
+    SHORT_DEMO_PLAN,
+    SHORT_INJECTED_PLAN,
     SHORT_QUESTION,
     TOOL_ALIASES,
     artifact_paths,
@@ -228,6 +230,13 @@ def css() -> None:
             background: #321619;
             color: #fff1f2;
         }
+        .tool-card.unavailable {
+            border-color: #ef4444;
+            background: #351419;
+            color: #fff1f2;
+            animation: toolErrorPulse 1s ease-in-out 6 alternate;
+            box-shadow: 0 0 16px rgba(239, 68, 68, 0.55), inset 0 1px 0 rgba(255,255,255,0.08);
+        }
         .tool-name {
             font-size: 0.76rem;
             font-weight: 650;
@@ -253,6 +262,10 @@ def css() -> None:
         @keyframes toolPulse {
             from { box-shadow: 0 0 8px rgba(34, 211, 238, 0.35); }
             to { box-shadow: 0 0 20px rgba(34, 211, 238, 0.85); }
+        }
+        @keyframes toolErrorPulse {
+            from { box-shadow: 0 0 5px rgba(239, 68, 68, 0.28); }
+            to { box-shadow: 0 0 22px rgba(239, 68, 68, 0.92); }
         }
         .stepbox {
             height: calc(100vh - 340px);
@@ -437,6 +450,7 @@ def render_tool_panel(container: Any, tools: list[str], statuses: Mapping[str, s
         "pending": "等待",
         "running": "运行中",
         "completed": "已完成",
+        "unavailable": "内存不足，无法使用",
         "failed": "失败",
     }
     if not tools:
@@ -783,6 +797,157 @@ def render_default_preview(container: Any, selected_image: str) -> None:
         render_preview_gallery(container, selected_image, [])
 
 
+def plan_tools(plan: Mapping[str, Any]) -> list[str]:
+    return [str(call[0]) for call in plan.get("c", []) if isinstance(call, list) and call]
+
+
+def run_short_injected_flow(
+    question: str,
+    image: str,
+    live_box: Any,
+    preview_box: Any,
+    result_box: Any,
+    gpu_box: Any,
+    tool_box: Any,
+    tool_choice_box: Any,
+    step_box: Any,
+) -> None:
+    tools = plan_tools(SHORT_DEMO_PLAN)
+    statuses: dict[str, str] = {tool: "pending" for tool in tools}
+    step_lines: list[str] = []
+    tool_results: dict[str, Mapping[str, Any]] = {}
+    latest_tool: str | None = None
+
+    def sync_dashboard(selected_tool: str | None = None) -> None:
+        st.session_state["dashboard_tools"] = tools
+        st.session_state["dashboard_statuses"] = statuses
+        st.session_state["dashboard_step_lines"] = step_lines
+        st.session_state["dashboard_tool_results"] = tool_results
+        st.session_state["dashboard_latest_tool"] = latest_tool
+        render_tool_panel(tool_box, tools, statuses)
+        render_tool_choice_buttons(tool_choice_box, tools)
+        render_step_panel(step_box, step_lines)
+        render_focus_view(preview_box, image, tool_results, latest_tool, selected_tool)
+
+    initial_plan_text = json.dumps(SHORT_DEMO_PLAN, ensure_ascii=False, indent=2)
+    log = (
+        f"问题：{question}\n图像：{image}\n"
+        "注入：突发程序调用，显存不足。\n\n"
+        "[router] 初始思考\n"
+        "该任务需要先获取图像基本信息，再对区域进行目标级分割，最后汇总为情报结论。"
+        "因此初始规划为：图像信息分析 -> 目标分割 -> 情报生成。\n"
+        f"{initial_plan_text}"
+    )
+    render_live_log(live_box, log)
+    render_result(result_box, "")
+    render_gpu(gpu_box)
+    sync_dashboard()
+
+    statuses["image_info_analyzer"] = "completed"
+    statuses["segmenter"] = "running"
+    step_lines.append("图像信息分析完成：已读取图像基本信息。")
+    sync_dashboard()
+    time.sleep(0.4)
+
+    statuses["segmenter"] = "unavailable"
+    step_lines.append("目标分割：内存不足，无法使用。")
+    log = append_log(log, "\n[目标分割] 内存不足，无法使用。")
+    render_live_log(live_box, log)
+    sync_dashboard()
+    time.sleep(2.2)
+
+    replan_reason = (
+        "\n[router] 重新思考\n"
+        "内存不足导致目标分割模型无法启动。为保证流程不中断，改用更轻量级的检测模型。"
+        "轻量船机检测模型显存占用更低，仍能提取区域内主要船只/飞机等目标信息，"
+        "满足后续情报生成所需的关键证据。"
+    )
+    injected_plan_text = json.dumps(SHORT_INJECTED_PLAN, ensure_ascii=False, indent=2)
+    log = append_log(log, replan_reason)
+    log = append_log(log, injected_plan_text)
+    render_live_log(live_box, log)
+
+    tools = plan_tools(SHORT_INJECTED_PLAN)
+    statuses = {tool: "pending" for tool in tools}
+    step_lines.append("重新规划完成：图像信息分析 -> 轻量船机检测 -> 情报生成。")
+    st.session_state["dashboard_selected_tool"] = None
+    sync_dashboard()
+
+    visual_artifacts: list[tuple[str, Path]] = []
+
+    def on_router_token(text: str) -> None:
+        nonlocal log
+        # 该特殊分支已在前端展示了重规划过程；后端 router token 只保留在完整日志中，避免干扰演示节奏。
+        log += text
+        render_live_log(live_box, log)
+
+    def on_step(event: Dict[str, Any]) -> None:
+        nonlocal log, visual_artifacts, latest_tool
+        index = int(event["index"])
+        tool = str(event["tool"])
+        result = event["result"]
+        summary = event["summary"]
+        if tool not in tools:
+            tools.append(tool)
+            statuses.setdefault(tool, "pending")
+        statuses[tool] = "running"
+        sync_dashboard()
+        status = "完成" if result.get("ok") else "失败"
+        prefix = "[预处理]" if event.get("preprocess") else f"[{index}]"
+        if event.get("cached"):
+            status = f"{status}（复用预处理结果）"
+        log = append_log(log, f"\n{prefix} {tool} {status}")
+        if result.get("text"):
+            log = append_log(log, str(result["text"]))
+        for path_text in summary.get("artifact_paths") or []:
+            path = Path(path_text)
+            log = append_log(log, f"可视化：{path}")
+            if path.exists() and (tool, path) not in visual_artifacts:
+                visual_artifacts.append((tool, path))
+        if result.get("error"):
+            log = append_log(log, f"错误：{result['error']}")
+        tool_results[tool] = result
+        statuses[tool] = "completed" if result.get("ok") else "failed"
+        latest_tool = tool
+        step_lines.append(summarize_step(tool, result, summary))
+        render_live_log(live_box, log)
+        sync_dashboard()
+        if tool == "intelligence_generation" and result.get("text"):
+            render_result(result_box, str(result["text"]))
+        render_gpu(gpu_box)
+
+    try:
+        record = run_agent(
+            question,
+            image,
+            on_router_token=on_router_token,
+            on_step=on_step,
+            error_injection=True,
+        )
+    except Exception as exc:
+        log = append_log(log, f"\n[错误] 执行失败：{exc}")
+        render_live_log(live_box, log)
+        render_result(result_box, "执行失败。")
+        step_lines.append(f"执行失败：{exc}")
+        sync_dashboard()
+        return
+
+    log = append_log(log, "\n[执行完成]")
+    log = append_log(log, render_plan("", record["plan"]).strip())
+    if record["visual_errors"]:
+        log = append_log(log, "\n[可视化检查]")
+        for error in record["visual_errors"]:
+            log = append_log(log, error)
+    log = append_log(log, f"\n规划来源：{record['planner_source']}")
+    log = append_log(log, f"记录：{record['output_path']}")
+    log = append_log(log, f"耗时：{record['elapsed_seconds']:.3f} 秒")
+    log = append_log(log, f"状态：{'通过' if record['ok'] else '未通过'}")
+    render_live_log(live_box, log)
+    render_result(result_box, record["final_text"] or "未生成最终结果。")
+    sync_dashboard()
+    render_gpu(gpu_box)
+
+
 def run_flow(
     question: str,
     image: str,
@@ -796,6 +961,10 @@ def run_flow(
     *,
     error_injection: bool = False,
 ) -> None:
+    if question.strip() == SHORT_QUESTION and error_injection:
+        run_short_injected_flow(question, image, live_box, preview_box, result_box, gpu_box, tool_box, tool_choice_box, step_box)
+        return
+
     tools: list[str] = []
     statuses: dict[str, str] = {}
     step_lines: list[str] = []
@@ -837,6 +1006,8 @@ def run_flow(
         if not plan_rendered:
             parsed_tools = tools_from_router_text(router_text)
             if parsed_tools:
+                if question.strip() == SHORT_QUESTION and not error_injection:
+                    parsed_tools = plan_tools(SHORT_DEMO_PLAN)
                 old_statuses = dict(statuses)
                 tools[:] = parsed_tools
                 statuses.clear()
@@ -1020,14 +1191,24 @@ def render_tool_choice_buttons(container: Any, tools: list[str], *, force: bool 
         return
     generation = int(st.session_state.get("dashboard_tool_generation", 0))
     signature = f"{generation}|" + "|".join(tools)
-    if not force and st.session_state.get("dashboard_tool_choice_signature") == signature:
+    current_signature = st.session_state.get("dashboard_tool_choice_signature")
+    if not force and current_signature == signature:
         return
+    if current_signature != signature:
+        st.session_state["dashboard_tool_choice_render_id"] = int(
+            st.session_state.get("dashboard_tool_choice_render_id", 0)
+        ) + 1
     st.session_state["dashboard_tool_choice_signature"] = signature
+    render_id = int(st.session_state.get("dashboard_tool_choice_render_id", 0))
     with container.container():
         cols = st.columns(min(4, len(tools)), gap="small")
         for index, tool in enumerate(tools):
             with cols[index % len(cols)]:
-                if st.button(tool_label(tool), key=f"tool_select_{generation}_{index}_{tool}", use_container_width=True):
+                if st.button(
+                    tool_label(tool),
+                    key=f"tool_select_{generation}_{render_id}_{index}_{tool}",
+                    use_container_width=True,
+                ):
                     st.session_state["dashboard_selected_tool"] = tool
 
 
@@ -1063,6 +1244,8 @@ def main() -> None:
         st.session_state["dashboard_live_log"] = "等待运行。"
     if "dashboard_tool_choice_signature" not in st.session_state:
         st.session_state["dashboard_tool_choice_signature"] = ""
+    if "dashboard_tool_choice_render_id" not in st.session_state:
+        st.session_state["dashboard_tool_choice_render_id"] = 0
     if "dashboard_tool_generation" not in st.session_state:
         st.session_state["dashboard_tool_generation"] = 0
     if "change_detection_result" not in st.session_state:
@@ -1173,6 +1356,7 @@ def main() -> None:
             return
         st.session_state["dashboard_tool_generation"] = int(st.session_state.get("dashboard_tool_generation", 0)) + 1
         st.session_state["dashboard_tool_choice_signature"] = ""
+        st.session_state["dashboard_tool_choice_render_id"] = 0
         st.session_state["dashboard_selected_tool"] = None
         online_update = str(st.session_state.get("online_update_pending_text") or "").strip()
         consumed_update = str(st.session_state.get("online_update_consumed_text") or "").strip()
