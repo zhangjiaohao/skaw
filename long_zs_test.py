@@ -27,7 +27,8 @@ TOOL_ALIASES = {
     "轻量港口检测工具": "light_harbor_detector",
     "轻量船机检测工具": "light_ship_airplane_detector",
     "目标分割工具": "segmenter",
-    "关联分析工具": "correlation_analysis",
+    "检测评估": "detection_evaluation",
+    "检测评估工具": "detection_evaluation",
     "图像理解工具": "image_understanding",
     "轻量图像理解工具": "light_image_understanding",
     "船只运动状态识别工具": "ship_motion_state",
@@ -161,7 +162,7 @@ def normalize_args(tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 args["ship_detections"] = value
 
-    elif tool == "correlation_analysis":
+    elif tool == "detection_evaluation":
         args.setdefault("image", "$image_cropper.artifacts[0].path")
         args.pop("inputs", None)
         args.pop("task", None)

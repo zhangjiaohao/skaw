@@ -151,8 +151,8 @@ def _build_report_prompt(
         "成文要求：\n"
         "1. 直接给出情报判断，围绕用户问题组织内容。\n"
         "2. 涉及数量、类别、位置、检测框、分割结果、运动状态或关联关系时，必须优先使用“工具事实摘要”和前序工具结构化结果；VLM理解只作补充，不得覆盖已成功工具的计数和类别。\n"
-        "3. 船只数量以ship_detector.ships为准；飞机/船机数量以light_ship_airplane_detector.detections为准；港口数量以light_harbor_detector.detections为准。\n"
-        "4. ship_motion_state.wakes只代表尾迹候选区域，不得直接写成同数量船只；correlation_analysis.segments只代表语义关联候选区域，不得写成“确认N艘船”或用来改写船只总数。\n"
+        "3. 船只数量以ship_detector.ships为准；若存在detection_evaluation.ships，则以detection_evaluation.ships为准；飞机/船机数量以light_ship_airplane_detector.detections为准；港口数量以light_harbor_detector.detections为准。\n"
+        "4. ship_motion_state.wakes只代表尾迹候选区域，不得直接写成同数量船只；detection_evaluation.invalid_ships代表被剔除的异常候选，不得计入可信船只数量。\n"
         "5. 不得把不同工具的候选数相加、相减或写成“其余X个目标”；不得根据置信度自行把船只分为主要/其余/高速/常规航行类别。\n"
         "6. 若用户要求统计飞机、船只、港口等目标数量，直接按对应检测工具的检出目标计数回答。\n"
         "7. 可包含态势概述、关键发现、位置/方向/数量/活动判断、指挥关注点或后续建议。\n"
@@ -233,9 +233,9 @@ def _scenario_specific_requirements(user_prompt: str) -> str:
     if _is_southwest_harbor_motion_task(user_prompt):
         return (
             "\n本场景专用要求：\n"
-            "A. 最终船只数量只采用correlation_analysis输出的ship in sea语义关联区域数量。\n"
-            "B. 船只运动状态只采用correlation_analysis与ship_motion_state的空间交叉验证结果："
-            "ship wake与ship in sea区域重叠/邻近，才表述为对应船只有运动迹象。\n"
+            "A. 最终船只数量只采用detection_evaluation输出的可信水面船只数量。\n"
+            "B. 船只运动状态只采用detection_evaluation与ship_motion_state的空间交叉验证结果："
+            "ship wake与可信水面船只区域重叠/邻近，才表述为对应船只有运动迹象。\n"
             "C. ship_detector、light_harbor_detector只作为前序过程结果，不进入最终船只数量和运动状态口径。\n"
             "D. 不要输出“其余X个目标”这类未经过交叉验证的分类。"
         )
@@ -253,8 +253,8 @@ def _scenario_specific_requirements(user_prompt: str) -> str:
 def _revision_rules(user_prompt: str) -> str:
     if _is_southwest_harbor_motion_task(user_prompt):
         return (
-            "1. 船只总数只按correlation_analysis的ship in sea区域数量表述。\n"
-            "2. 运动船只数量只按ship in sea与ship wake空间匹配数量表述。\n"
+            "1. 船只总数只按detection_evaluation的可信水面船只数量表述。\n"
+            "2. 运动船只数量只按可信水面船只与ship wake空间匹配数量表述。\n"
             "3. 不采用ship_detector数量，不采用港口检测数量，不写“其余X个目标”。\n"
         )
     if _is_area_report_task(user_prompt):
@@ -267,7 +267,7 @@ def _revision_rules(user_prompt: str) -> str:
     return (
         "1. 船只总数只能按ship_detector检出数量表述。\n"
         "2. 尾迹只能表述为尾迹候选区域，不得写成同数量船只正在航行。\n"
-        "3. correlation_analysis只能表述为语义关联候选区域，不得写成确认船只数量。\n"
+        "3. detection_evaluation.invalid_ships只能表述为剔除的异常候选，不得计入确认船只数量。\n"
         "4. 禁止出现“其余X个目标/其余X艘船”等未由工具明确分类的说法。\n"
     )
 
@@ -288,6 +288,9 @@ def _structured_context(context: Dict[str, Any] | None) -> Dict[str, Any]:
             "detections",
             "segments",
             "ships",
+            "valid_ships",
+            "invalid_ships",
+            "islands",
             "wakes",
             "matches",
             "associations",
@@ -328,26 +331,26 @@ def _report_violations(report: str, structured_context: Dict[str, Any], user_pro
         return violations
 
     if _is_southwest_harbor_motion_task(user_prompt):
-        ship_in_sea = (structured_context.get("correlation_analysis") or {}).get("segments") or []
+        evaluated_ships = (structured_context.get("detection_evaluation") or {}).get("ships") or []
         wakes = (structured_context.get("ship_motion_state") or {}).get("wakes") or []
-        if not isinstance(ship_in_sea, list):
-            ship_in_sea = []
+        if not isinstance(evaluated_ships, list):
+            evaluated_ships = []
         if not isinstance(wakes, list):
             wakes = []
-        matched_count = len({match["ship_index"] for match in _match_ship_wakes(ship_in_sea, wakes)})
+        matched_count = len({match["ship_index"] for match in _match_ship_wakes(evaluated_ships, wakes)})
         if "ship_detector" in report or "船只检测" in report:
             violations.append("西南角港口动向场景最终结论不应采信或引用ship_detector数量。")
         detector_ships = (structured_context.get("ship_detector") or {}).get("ships") or []
-        if isinstance(detector_ships, list) and len(detector_ships) != len(ship_in_sea):
+        if isinstance(detector_ships, list) and len(detector_ships) != len(evaluated_ships):
             if re.search(rf"{len(detector_ships)}\s*(个|艘).{{0,8}}(船|目标)", report):
                 violations.append(
                     f"报告使用了ship_detector的{len(detector_ships)}个船只候选数量；"
-                    f"本场景船只数量应按correlation_analysis的{len(ship_in_sea)}个ship in sea区域。"
+                    f"本场景船只数量应按detection_evaluation的{len(evaluated_ships)}个可信水面船只。"
                 )
         if re.search(r"其余\s*\d+\s*(个|艘)", report):
-            violations.append("报告出现“其余X个/艘”分类，但本场景只应给出ship in sea总数和wake匹配数量。")
+            violations.append("报告出现“其余X个/艘”分类，但本场景只应给出可信水面船只总数和wake匹配数量。")
         if matched_count and re.search(rf"{len(wakes)}\s*(艘|个)\s*(船只|目标|舰船).{{0,18}}(航行|高速|中速|常规|机动|通过)", report) and len(wakes) != matched_count:
-            violations.append("报告把wake数量直接写成运动船只数量；应按ship in sea与wake空间匹配数量表述。")
+            violations.append("报告把wake数量直接写成运动船只数量；应按可信水面船只与wake空间匹配数量表述。")
         for number_text in re.findall(r"(\d+)\s*(?:个|艘)\s*(?:目标|船只|舰船).{0,18}(?:高速|机动|航行|运动|有运动迹象)", report):
             try:
                 number = int(number_text)
@@ -361,7 +364,7 @@ def _report_violations(report: str, structured_context: Dict[str, Any], user_pro
     ship_detector = structured_context.get("ship_detector") or {}
     has_ship_detector = isinstance(ship_detector.get("ships") or ship_detector.get("segments"), list)
     wakes = (structured_context.get("ship_motion_state") or {}).get("wakes") or []
-    correlation_segments = (structured_context.get("correlation_analysis") or {}).get("segments") or []
+    evaluated_ships = (structured_context.get("detection_evaluation") or {}).get("ships") or []
 
     if has_ship_detector and re.search(r"其余\s*\d+\s*(个|艘)", report):
         violations.append("报告出现“其余X个/艘”分类，但工具没有提供这种船只分类；必须删除或改为中性表述。")
@@ -375,13 +378,13 @@ def _report_violations(report: str, structured_context: Dict[str, Any], user_pro
                 "尾迹数量不得直接改写为船只数量。"
             )
 
-    if isinstance(correlation_segments, list) and correlation_segments:
-        corr_count = len(correlation_segments)
-        corr_pattern = rf"(关联分析|correlation_analysis).{{0,30}}{corr_count}\s*(个|艘).{{0,20}}(确认|确认为|海上船只|船只)"
+    if isinstance(evaluated_ships, list) and evaluated_ships:
+        evaluated_count = len(evaluated_ships)
+        corr_pattern = rf"(检测评估|detection_evaluation).{{0,30}}{evaluated_count}\s*(个|艘).{{0,20}}(异常|剔除)"
         if re.search(corr_pattern, report, flags=re.I):
             violations.append(
-                f"报告把correlation_analysis的{corr_count}个语义关联候选区域写成确认船只数量；"
-                "关联区域只能作为辅助信息。"
+                "报告混淆了检测评估的可信船只和异常剔除候选；"
+                "最终船只数量只能采用detection_evaluation.ships。"
             )
 
     return violations
@@ -428,7 +431,7 @@ def _derive_tool_facts(user_prompt: str, structured_context: Dict[str, Any]) -> 
 
     for tool, item in structured_context.items():
         counts: Dict[str, int] = {}
-        for key in ("detections", "segments", "ships", "wakes"):
+        for key in ("detections", "segments", "ships", "valid_ships", "invalid_ships", "islands", "wakes"):
             values = item.get(key) or []
             if isinstance(values, list):
                 if values:
@@ -502,66 +505,80 @@ def _authoritative_fact_lines(structured_context: Dict[str, Any], user_prompt: s
         lines.append(f"解释约束：ship_motion_state检出尾迹候选区域{len(wakes)}个；这是尾迹数量，不得直接改写为船只数量。")
         lines.extend(_target_box_lines("ship_motion_state尾迹区域", wakes))
 
-    correlation_segments = (structured_context.get("correlation_analysis") or {}).get("segments") or []
-    if isinstance(correlation_segments, list):
+    evaluated_ships = (structured_context.get("detection_evaluation") or {}).get("ships") or []
+    invalid_ships = (structured_context.get("detection_evaluation") or {}).get("invalid_ships") or []
+    islands = (structured_context.get("detection_evaluation") or {}).get("islands") or []
+    if isinstance(evaluated_ships, list):
         lines.append(
-            f"解释约束：correlation_analysis输出ship in sea语义关联候选区域{len(correlation_segments)}个；"
-            "这是关联/分割区域数量，不得表述为确认船只总数。"
+            f"检测评估约束：detection_evaluation保留可信水面船只{len(evaluated_ships)}个；"
+            f"剔除岛屿内异常船只{len(invalid_ships) if isinstance(invalid_ships, list) else 0}个；"
+            f"检测到island区域{len(islands) if isinstance(islands, list) else 0}个。"
         )
-        lines.extend(_target_box_lines("correlation_analysis关联区域", correlation_segments))
+        lines.extend(_target_box_lines("detection_evaluation可信船只", evaluated_ships))
 
     return lines
 
 
 def _southwest_cross_validation_fact_lines(structured_context: Dict[str, Any]) -> list[str]:
     lines: list[str] = []
-    raw_ship_in_sea = (structured_context.get("correlation_analysis") or {}).get("segments") or []
+    raw_evaluated_ships = (structured_context.get("detection_evaluation") or {}).get("ships") or []
+    invalid_ships = (structured_context.get("detection_evaluation") or {}).get("invalid_ships") or []
+    islands = (structured_context.get("detection_evaluation") or {}).get("islands") or []
     wakes = (structured_context.get("ship_motion_state") or {}).get("wakes") or []
-    if not isinstance(raw_ship_in_sea, list):
-        raw_ship_in_sea = []
+    if not isinstance(raw_evaluated_ships, list):
+        raw_evaluated_ships = []
+    if not isinstance(invalid_ships, list):
+        invalid_ships = []
+    if not isinstance(islands, list):
+        islands = []
     if not isinstance(wakes, list):
         wakes = []
-    ship_in_sea = _dedupe_targets(raw_ship_in_sea)
+    evaluated_ships = _dedupe_targets(raw_evaluated_ships)
 
-    matches = _match_ship_wakes(ship_in_sea, wakes)
+    matches = _match_ship_wakes(evaluated_ships, wakes)
     moving_ship_indices = sorted({match["ship_index"] for match in matches})
-    stationary_count = max(0, len(ship_in_sea) - len(moving_ship_indices))
+    stationary_count = max(0, len(evaluated_ships) - len(moving_ship_indices))
 
-    lines.append("西南角港口动向场景交叉验证口径：只采信correlation_analysis与ship_motion_state。")
-    if len(raw_ship_in_sea) != len(ship_in_sea):
-        lines.append(f"交叉验证预处理：correlation_analysis原始ship in sea区域{len(raw_ship_in_sea)}个，去重后{len(ship_in_sea)}个。")
-    lines.append(f"交叉验证结论：correlation_analysis去重后ship in sea区域{len(ship_in_sea)}个，作为船只数量。")
+    lines.append("西南角港口动向场景交叉验证口径：只采信detection_evaluation与ship_motion_state。")
+    lines.append(f"检测评估结论：SAM3检出island区域{len(islands)}个，剔除岛屿内异常船只{len(invalid_ships)}个。")
+    if len(raw_evaluated_ships) != len(evaluated_ships):
+        lines.append(f"交叉验证预处理：detection_evaluation原始可信船只{len(raw_evaluated_ships)}个，去重后{len(evaluated_ships)}个。")
+    lines.append(f"交叉验证结论：detection_evaluation去重后可信水面船只{len(evaluated_ships)}个，作为船只数量。")
     lines.append(f"交叉验证结论：ship_motion_state检出ship wake区域{len(wakes)}个。")
     lines.append(
-        f"交叉验证结论：{len(moving_ship_indices)}个ship in sea区域与ship wake空间匹配，"
-        f"判定为有运动迹象；{stationary_count}个ship in sea区域未匹配wake。"
+        f"交叉验证结论：{len(moving_ship_indices)}个可信水面船只区域与ship wake空间匹配，"
+        f"判定为有运动迹象；{stationary_count}个可信水面船只区域未匹配wake。"
     )
     if matches:
         lines.append(f"匹配关系：{json.dumps(matches, ensure_ascii=False)}")
-    lines.extend(_target_box_lines("correlation_analysis船只区域", ship_in_sea))
+    lines.extend(_target_box_lines("detection_evaluation可信船只", evaluated_ships))
     lines.extend(_target_box_lines("ship_motion_state尾迹区域", wakes))
     return lines
 
 
 def _build_southwest_cross_validation_report(structured_context: Dict[str, Any]) -> str:
-    raw_ship_in_sea = (structured_context.get("correlation_analysis") or {}).get("segments") or []
+    raw_evaluated_ships = (structured_context.get("detection_evaluation") or {}).get("ships") or []
+    invalid_ships = (structured_context.get("detection_evaluation") or {}).get("invalid_ships") or []
     wakes = (structured_context.get("ship_motion_state") or {}).get("wakes") or []
-    if not isinstance(raw_ship_in_sea, list):
-        raw_ship_in_sea = []
+    if not isinstance(raw_evaluated_ships, list):
+        raw_evaluated_ships = []
+    if not isinstance(invalid_ships, list):
+        invalid_ships = []
     if not isinstance(wakes, list):
         wakes = []
-    ship_in_sea = _dedupe_targets(raw_ship_in_sea)
-    matches = _match_ship_wakes(ship_in_sea, wakes)
+    evaluated_ships = _dedupe_targets(raw_evaluated_ships)
+    matches = _match_ship_wakes(evaluated_ships, wakes)
     moving_count = len({match["ship_index"] for match in matches})
-    still_count = max(0, len(ship_in_sea) - moving_count)
+    still_count = max(0, len(evaluated_ships) - moving_count)
     return (
         "**情报通报：西南角港口附近船只动向**\n\n"
         "**一、交叉验证结果**\n"
-        f"基于 correlation_analysis 的 ship in sea 复核结果，去重后确认该区域有 **{len(ship_in_sea)} 艘船**。"
-        f"ship_motion_state 检出 **{len(wakes)} 个**船只尾迹区域；经与 ship in sea 区域一对一空间匹配，"
+        f"基于检测评估工具的岛屿复核结果，已剔除 **{len(invalid_ships)} 个**落入island内的异常船只候选，"
+        f"去重后确认该区域有 **{len(evaluated_ships)} 艘**可信水面船只。"
+        f"ship_motion_state 检出 **{len(wakes)} 个**船只尾迹区域；经与可信水面船只区域一对一空间匹配，"
         f"其中 **{moving_count} 艘船**与尾迹匹配，判定为正在运动。\n\n"
         "**二、态势判断**\n"
-        f"该区域共有 **{len(ship_in_sea)} 艘船**，其中 **{moving_count} 艘在运动**。"
+        f"该区域共有 **{len(evaluated_ships)} 艘**可信船只，其中 **{moving_count} 艘在运动**。"
         f"{still_count} 艘未匹配到明显尾迹，暂按无显著运动迹象处理。\n\n"
         "**三、关注建议**\n"
         "建议重点跟踪已匹配尾迹的运动船只，持续观察其航向变化及是否接近港口水域。"

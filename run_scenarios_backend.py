@@ -22,7 +22,7 @@ VISUAL_TOOLS = {
     "light_harbor_detector",
     "open_world_semantic_detector",
     "ship_detector",
-    "correlation_analysis",
+    "detection_evaluation",
     "light_image_understanding",
     "ship_motion_state",
     "image_cropper",
@@ -41,8 +41,8 @@ SCENARIOS: Dict[str, Dict[str, Any]] = {
                 ["light_harbor_detector", {"image": "$input"}],
                 ["image_cropper", {"image": "$input", "box": "$image_info_analyzer.data.regions.southwest"}],
                 ["ship_detector", {"image": "$image_cropper.artifacts[0].path"}],
+                ["detection_evaluation", {"image": "$image_cropper.artifacts[0].path"}],
                 ["ship_motion_state", {"image": "$image_cropper.artifacts[0].path"}],
-                ["correlation_analysis", {"image": "$image_cropper.artifacts[0].path"}],
                 [
                     "intelligence_generation",
                     {

@@ -15,16 +15,24 @@ import psutil
 import streamlit as st
 
 from change_detection_backend import CHANGE_QUESTION, CHANGE_SCENARIOS, is_change_question, run_change_detection, scenario_for_image
+from core import DEFAULT_MODEL_POOL, ToolExecutor
 from long_zs_test import extract_json_payload
 from run_agent_backend import (
     DEMO_IMAGES,
     LONG_QUESTION,
+    OUTPUT_DIR,
     SHORT_DEMO_PLAN,
     SHORT_INJECTED_PLAN,
     SHORT_QUESTION,
     TOOL_ALIASES,
     artifact_paths,
+    default_image_for,
+    plan_with_router,
     run_agent,
+    run_pre_image_info,
+    slug,
+    summarize_result,
+    validate_visual_outputs,
 )
 
 APP_TITLE = "分析智能体"
@@ -234,7 +242,7 @@ def css() -> None:
             border-color: #ef4444;
             background: #351419;
             color: #fff1f2;
-            animation: toolErrorPulse 1s ease-in-out 6 alternate;
+            animation: toolErrorPulse 0.5s ease-in-out 10 alternate;
             box-shadow: 0 0 16px rgba(239, 68, 68, 0.55), inset 0 1px 0 rgba(255,255,255,0.08);
         }
         .tool-name {
@@ -415,7 +423,7 @@ def tool_label(tool: str) -> str:
         "image_cropper": "图像切割",
         "ship_detector": "船只检测工具",
         "ship_motion_state": "船只运动状态识别",
-        "correlation_analysis": "关联分析",
+        "detection_evaluation": "检测评估",
         "intelligence_generation": "情报生成",
         "segmenter": "目标分割",
         "light_ship_airplane_detector": "轻量船机检测",
@@ -545,10 +553,10 @@ def change_grid_items(image: str, result: Mapping[str, Any] | None = None, final
     return [
         {"title": "前时相原图", "kind": "image", "path": before},
         {"title": "后时相原图", "kind": "image", "path": after},
+        {"title": "文字结论", "kind": "text", "text": final_text},
         {"title": "前时相分割图", "kind": "image", "path": artifacts.get("before_segmentation", "")},
         {"title": "后时相分割图", "kind": "image", "path": artifacts.get("after_segmentation", "")},
         {"title": "变化图", "kind": "image", "path": artifacts.get("change_detection", "")},
-        {"title": "文字结论", "kind": "text", "text": final_text},
     ]
 
 
@@ -812,8 +820,9 @@ def run_short_injected_flow(
     tool_choice_box: Any,
     step_box: Any,
 ) -> None:
-    tools = plan_tools(SHORT_DEMO_PLAN)
-    statuses: dict[str, str] = {tool: "pending" for tool in tools}
+    image_path = default_image_for(question, image)
+    tools: list[str] = []
+    statuses: dict[str, str] = {}
     step_lines: list[str] = []
     tool_results: dict[str, Mapping[str, Any]] = {}
     latest_tool: str | None = None
@@ -829,57 +838,114 @@ def run_short_injected_flow(
         render_step_panel(step_box, step_lines)
         render_focus_view(preview_box, image, tool_results, latest_tool, selected_tool)
 
-    initial_plan_text = json.dumps(SHORT_DEMO_PLAN, ensure_ascii=False, indent=2)
-    log = (
-        f"问题：{question}\n图像：{image}\n"
-        "注入：突发程序调用，显存不足。\n\n"
-        "[router] 初始思考\n"
-        "该任务需要先获取图像基本信息，再对区域进行目标级分割，最后汇总为情报结论。"
-        "因此初始规划为：图像信息分析 -> 目标分割 -> 情报生成。\n"
-        f"{initial_plan_text}"
-    )
+    log = f"问题：{question}\n图像：{image_path}"
     render_live_log(live_box, log)
     render_result(result_box, "")
     render_gpu(gpu_box)
     sync_dashboard()
 
+    start = time.perf_counter()
+    try:
+        log = append_log(log, "\n[预处理] 先读取图像基本信息。")
+        render_live_log(live_box, log)
+        pre_context = run_pre_image_info(image_path)
+        pre_result = pre_context["results"]["image_info_analyzer"]
+        tool_results["image_info_analyzer"] = pre_result
+        step_lines.append(summarize_step("image_info_analyzer", pre_result, summarize_result("image_info_analyzer", pre_result)))
+    except Exception as exc:
+        log = append_log(log, f"\n[错误] 图像信息分析失败：{exc}")
+        render_live_log(live_box, log)
+        render_result(result_box, "执行失败。")
+        step_lines.append(f"图像信息分析失败：{exc}")
+        sync_dashboard()
+        return
+
+    initial_router_text = ""
+
+    def on_initial_router_token(text: str) -> None:
+        nonlocal log, initial_router_text
+        initial_router_text += text
+        log += text
+        render_live_log(live_box, log)
+
+    try:
+        log = append_log(log, "\n[router] 初始思考")
+        render_live_log(live_box, log)
+        initial_plan_info = plan_with_router(
+            question,
+            image_path,
+            image_info=pre_result,
+            error_injection=False,
+            on_token=on_initial_router_token,
+        )
+    except Exception as exc:
+        log = append_log(log, f"\n[错误] 初始规划失败：{exc}")
+        render_live_log(live_box, log)
+        render_result(result_box, "执行失败。")
+        step_lines.append(f"初始规划失败：{exc}")
+        sync_dashboard()
+        return
+
+    tools = plan_tools(initial_plan_info["normalized_plan"]) or plan_tools(SHORT_DEMO_PLAN)
+    statuses = {tool: "pending" for tool in tools}
+    statuses["image_info_analyzer"] = "completed"
+    st.session_state["dashboard_selected_tool"] = None
+    sync_dashboard()
+    time.sleep(0.4)
+
     statuses["image_info_analyzer"] = "completed"
     statuses["segmenter"] = "running"
-    step_lines.append("图像信息分析完成：已读取图像基本信息。")
+    step_lines.append("目标分割启动：加载目标分割模型并准备生成区域掩码。")
     sync_dashboard()
     time.sleep(0.4)
 
     statuses["segmenter"] = "unavailable"
     step_lines.append("目标分割：内存不足，无法使用。")
-    log = append_log(log, "\n[目标分割] 内存不足，无法使用。")
+    log = append_log(log, "\n[运行时事件] 突发程序调用，显存不足。")
+    log = append_log(log, "[目标分割] 内存不足，无法使用。")
     render_live_log(live_box, log)
     sync_dashboard()
-    time.sleep(2.2)
+    time.sleep(5.0)
 
-    replan_reason = (
+    log = append_log(
+        log,
         "\n[router] 重新思考\n"
-        "内存不足导致目标分割模型无法启动。为保证流程不中断，改用更轻量级的检测模型。"
-        "轻量船机检测模型显存占用更低，仍能提取区域内主要船只/飞机等目标信息，"
-        "满足后续情报生成所需的关键证据。"
+        "内存不足导致目标分割模型无法启动。为保证流程不中断，改用更轻量级的检测模型。",
     )
-    injected_plan_text = json.dumps(SHORT_INJECTED_PLAN, ensure_ascii=False, indent=2)
-    log = append_log(log, replan_reason)
-    log = append_log(log, injected_plan_text)
     render_live_log(live_box, log)
 
-    tools = plan_tools(SHORT_INJECTED_PLAN)
+    replan_router_text = ""
+
+    def on_replan_router_token(text: str) -> None:
+        nonlocal log, replan_router_text
+        replan_router_text += text
+        log += text
+        render_live_log(live_box, log)
+
+    try:
+        replan_info = plan_with_router(
+            question,
+            image_path,
+            image_info=pre_result,
+            error_injection=True,
+            on_token=on_replan_router_token,
+        )
+    except Exception as exc:
+        log = append_log(log, f"\n[错误] 重新规划失败：{exc}")
+        render_live_log(live_box, log)
+        render_result(result_box, "执行失败。")
+        step_lines.append(f"重新规划失败：{exc}")
+        sync_dashboard()
+        return
+
+    plan = replan_info["normalized_plan"] or SHORT_INJECTED_PLAN
+    tools = plan_tools(plan)
     statuses = {tool: "pending" for tool in tools}
     step_lines.append("重新规划完成：图像信息分析 -> 轻量船机检测 -> 情报生成。")
     st.session_state["dashboard_selected_tool"] = None
     sync_dashboard()
 
     visual_artifacts: list[tuple[str, Path]] = []
-
-    def on_router_token(text: str) -> None:
-        nonlocal log
-        # 该特殊分支已在前端展示了重规划过程；后端 router token 只保留在完整日志中，避免干扰演示节奏。
-        log += text
-        render_live_log(live_box, log)
 
     def on_step(event: Dict[str, Any]) -> None:
         nonlocal log, visual_artifacts, latest_tool
@@ -917,13 +983,53 @@ def run_short_injected_flow(
         render_gpu(gpu_box)
 
     try:
-        record = run_agent(
-            question,
-            image,
-            on_router_token=on_router_token,
-            on_step=on_step,
-            error_injection=True,
-        )
+        executor = ToolExecutor(models=DEFAULT_MODEL_POOL)
+        initial_results = {"image_info_analyzer": pre_result}
+        initial_text_context = [f"[image_info_analyzer] {pre_result['text']}"] if pre_result.get("text") else []
+        context: Dict[str, Any] = {
+            "input": image_path,
+            "results": initial_results,
+            "text_context": "\n".join(initial_text_context),
+        }
+        step_summaries: list[Dict[str, Any]] = []
+        for event in executor.execute_iter(
+            plan,
+            input_image=image_path,
+            initial_results=initial_results,
+            initial_text_context=initial_text_context,
+        ):
+            context = event["context"]
+            tool = str(event["tool"])
+            result = event["result"]
+            summary = summarize_result(tool, result)
+            step_summaries.append(summary)
+            on_step({**event, "summary": summary})
+            if not result.get("ok"):
+                break
+
+        final = (context.get("results") or {}).get("intelligence_generation") or {}
+        visual_errors = validate_visual_outputs(plan, context)
+        elapsed = time.perf_counter() - start
+        record = {
+            "question": question,
+            "image": image_path,
+            "planner_source": replan_info["source"],
+            "error_injection": True,
+            "initial_raw_router_text": initial_plan_info["raw_text"],
+            "raw_router_text": replan_info["raw_text"],
+            "payload": replan_info["payload"],
+            "initial_plan": initial_plan_info["normalized_plan"],
+            "plan": plan,
+            "summary": step_summaries,
+            "visual_errors": visual_errors,
+            "final_text": final.get("text", ""),
+            "elapsed_seconds": round(elapsed, 3),
+            "ok": all(item["ok"] for item in step_summaries) and not visual_errors and bool(final.get("text")),
+        }
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        output_path = OUTPUT_DIR / f"{slug(question)}_last.json"
+        output_path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        record["output_path"] = str(output_path)
     except Exception as exc:
         log = append_log(log, f"\n[错误] 执行失败：{exc}")
         render_live_log(live_box, log)
@@ -1020,10 +1126,12 @@ def run_flow(
     def on_step(event: Dict[str, Any]) -> None:
         nonlocal log, visual_artifacts, latest_tool
         index = int(event["index"])
-        tool = str(event["tool"])
+        tool = canonical_tool(str(event["tool"]))
         result = event["result"]
         summary = event["summary"]
         if tool not in tools and plan_rendered:
+            return
+        if tool not in tools:
             tools.append(tool)
             statuses.setdefault(tool, "pending")
         statuses[tool] = "running"
