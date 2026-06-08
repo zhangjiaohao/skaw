@@ -5,9 +5,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .router_client import RouterClient
-
-YOLO_MODEL_PATH = Path("/root/autodl-tmp/models/yolo26m/best.pt")
-SAM3_MODEL_PATH = Path("/root/autodl-tmp/models/y_sam3/sam3.pt")
+from .settings import SAM3_MODEL_PATH, YOLO_MODEL_PATH
 
 
 @dataclass

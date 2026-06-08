@@ -10,14 +10,14 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping
 
 from core import DEFAULT_MODEL_POOL, SkillRegistry, ToolExecutor
 from core.router_client import RouterClient
-from core.settings import ROUTER_API_URL, ROUTER_MODEL, SCENE_SKILL_PATH, SKILLS_DIR
+from core.settings import DEFAULT_IMAGE_BY_QUESTION, ROUTER_API_URL, ROUTER_MODEL, SCENE_SKILL_PATH, SKILLS_DIR
 from long_zs_test import extract_json_payload, print_step_result
 
 LONG_QUESTION = "侦察西南角港口附近船只动向"
 SHORT_QUESTION = "汇报该区域情况"
 
-LONG_IMAGE = "/root/autodl-tmp/code/agent/test_imgs/0010.jpg"
-SHORT_IMAGE = "/root/autodl-tmp/code/agent/test_imgs/zs_2_imgs/04283.jpg"
+LONG_IMAGE = DEFAULT_IMAGE_BY_QUESTION[LONG_QUESTION]
+SHORT_IMAGE = DEFAULT_IMAGE_BY_QUESTION[SHORT_QUESTION]
 OUTPUT_DIR = Path("outputs/agent_runs")
 
 DEMO_IMAGES = {

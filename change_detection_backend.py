@@ -6,11 +6,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping
 
 from core.router_client import RouterClient
-from core.settings import ROUTER_API_URL, ROUTER_MODEL
+from core.settings import ROUTER_API_URL, ROUTER_MODEL, TEST_IMAGES_ROOT
 from skills.change_detection.tool import run as run_change_detection_tool
 
 CHANGE_QUESTION = "利用变化检测工具分析该区域情况"
-COMPARE_ROOT = Path("/root/autodl-tmp/code/agent/test_imgs/compare")
+COMPARE_ROOT = TEST_IMAGES_ROOT / "compare"
 OUTPUT_DIR = Path("outputs/agent_runs")
 
 CHANGE_SCENARIOS: dict[str, dict[str, Any]] = {

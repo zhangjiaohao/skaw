@@ -16,6 +16,7 @@ import streamlit as st
 
 from change_detection_backend import CHANGE_QUESTION, CHANGE_SCENARIOS, is_change_question, run_change_detection, scenario_for_image
 from core import DEFAULT_MODEL_POOL, ToolExecutor
+from core.settings import REPO_ROOT, TEST_IMAGES_ROOT
 from long_zs_test import extract_json_payload
 from run_agent_backend import (
     DEMO_IMAGES,
@@ -36,10 +37,10 @@ from run_agent_backend import (
 )
 
 APP_TITLE = "分析智能体"
-IMAGE_ROOT = Path("/root/autodl-tmp/code/agent/test_imgs")
+IMAGE_ROOT = TEST_IMAGES_ROOT
 UI_CACHE_DIR = Path("outputs/ui_cache")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
-INTELLIGENCE_SEMANTIC_PATH = Path("/root/autodl-tmp/code/agent/skaw/skills/intelligence_generation/Semantic.md")
+INTELLIGENCE_SEMANTIC_PATH = REPO_ROOT / "skills" / "intelligence_generation" / "Semantic.md"
 ONLINE_UPDATE_BEGIN = "<!-- ONLINE_UPDATE_ONCE_BEGIN -->"
 ONLINE_UPDATE_END = "<!-- ONLINE_UPDATE_ONCE_END -->"
 SCENARIO_LABELS = {

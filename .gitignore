@@ -65,3 +65,6 @@ temp/
 # Test outputs
 test_output/
 results/
+
+# mode-data
+model_a_img/
