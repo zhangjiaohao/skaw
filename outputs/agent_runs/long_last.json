@@ -1,9 +1,9 @@
 {
   "question": "侦察西南角港口附近船只动向",
-  "image": "/root/autodl-tmp/code/agent/test_imgs/0010.jpg",
+  "image": "/root/autodl-tmp/code/agent/skaw/model_a_img/test_imgs/0010.jpg",
   "planner_source": "scene.md",
   "error_injection": false,
-  "raw_router_text": "首先确认任务目标是侦察西南角港口附近的船只动向。根据预先获取的图像信息，原图分辨率为 3840x2160，属于大图，且无 GPS 信息，因此第一步必须依赖图像信息分析工具确认基础元数据，这步已完成。\n\n接下来，为了高效定位目标区域，不能直接对全图进行高耗能的船只检测。考虑到任务指定了“西南角”和“港口”，我需要先利用轻量图像理解工具快速浏览全图，确认西南角是否存在明显的港口特征或水域，避免在错误区域浪费算力。\n\n确认区域后，使用轻量港口检测工具在西南角范围内快速锁定港口位置。由于原图较大，直接检测可能精度不够或速度过慢，因此需要调用图像切割工具，根据轻量港口检测的结果或预设的西南角坐标（0, 1080, 1920, 2160）裁剪出局部图像，以便后续工具进行精细化分析。\n\n获得裁剪后的局部图像后，使用船只检测工具对该区域进行高精度的船只目标检测与分割，获取船只的具体位置和轮廓。\n\n检测完成后，不能直接采信所有结果，需调用检测评估工具，结合元数据和分割结果，排除因海浪、阴影或杂物导致的误检，确保目标的真实性。\n\n在确认目标可信后，为了回答“动向”这一核心问题，必须使用船只运动状态识别工具，通过分析尾迹、船体朝向和水纹细节，判断船只是在静止、进港还是离港。\n\n最后，将所有分析步骤的可信结果汇总，调用情报生成工具，结合用户原始问题，生成包含结论、可信度及限制条件的中文情报报告。\n\n整个流程逻辑严密，从全局概览到局部聚焦，再到细节分析和综合评估，符合侦察任务的标准作业程序。\n\n```json\n{\n  \"c\": [\n    [\"图像信息分析工具\", {\"image\": \"$input\"}],\n    [\"轻量图像理解工具\", {\"image\": \"$input\", \"prompt\": \"请快速判断图像西南角是否存在港口或水域特征\"}],\n    [\"轻量港口检测工具\", {\"image\": \"$input\", \"region\": \"southwest\"}],\n    [\"图像切割工具\", {\"image\": \"$input\", \"region\": \"southwest\", \"output_key\": \"image_cropper\"}],\n    [\"船只检测工具\", {\"image\": \"$image_cropper.artifacts[0].path\"}],\n    [\"检测评估工具\", {\"image\": \"$image_cropper.artifacts[0].path\", \"detection_results\": \"$船只检测工具.output\"}],\n    [\"船只运动状态识别工具\", {\"image\": \"$image_cropper.artifacts[0].path\", \"target_masks\": \"$检测评估工具.valid_masks\"}],\n    [\"情报生成工具\", {\"inputs\": \"$text_context\", \"prompt\": \"侦察西南角港口附近船只动向\"}]\n  ]\n}\n```",
+  "raw_router_text": "首先确认任务目标是侦察西南角港口附近的船只动向。根据预先获取的图像信息，这是一张分辨率为3840x2160的大图，且没有GPS坐标，因此需要依靠图像内容本身进行定位。\n\n第一步，虽然已有基础元数据，但为了确认图像整体质量及是否包含明显的港口特征，先调用图像信息分析工具进行复核，确保后续步骤的输入有效性。\n\n第二步，由于原图较大且包含多个区域，直接进行高精度检测成本过高。先使用轻量图像理解工具对全图进行快速语义扫描，初步判断西南区域是否存在港口结构，以决定后续裁剪策略。\n\n第三步，为了精确定位西南角的港口位置，调用轻量港口检测工具。该工具针对闭集目标优化，能快速在图像中锁定港口区域，为后续裁剪提供坐标依据。\n\n第四步，基于轻量港口检测工具返回的港口坐标，结合图像信息中定义的西南角区域（0, 1080, 1920, 2160），使用图像切割工具裁剪出包含港口及其周边水域的局部图像。这将大幅降低后续分析的算力消耗并提高检测精度。\n\n第五步，在裁剪后的局部图像上，调用船只检测工具。此时图像范围已缩小至目标区域，可以高精度地检测出所有船只目标并进行分割。\n\n第六步，检测出的目标可能存在误检（如浮标、波浪反光等），因此调用检测评估工具。结合元数据、检测框和分割掩码，剔除不合理的目标，保留可信的船只实例。\n\n第七步，针对筛选出的可信船只，调用船只运动状态识别工具。通过分析船尾尾迹、船体朝向及周围水纹，推断船只的运动状态和大致航向，这是回答“动向”的关键。\n\n第八步，最后调用情报生成工具。将上述所有分析结果（港口位置、船只数量、运动状态等）整合，结合用户原始问题，生成最终的中文情报结论，包含可信度说明和限制条件。\n\n整个流程逻辑严密，从全局到局部，从检测评估到状态分析，最终形成情报，符合侦察任务的标准作业程序。\n\n```json\n{\n  \"c\": [\n    [\"图像信息分析工具\", {\"image\": \"$input\"}],\n    [\"轻量图像理解工具\", {\"image\": \"$input\"}],\n    [\"轻量港口检测工具\", {\"image\": \"$input\"}],\n    [\"图像切割工具\", {\"image\": \"$input\", \"region\": \"southwest\"}],\n    [\"船只检测工具\", {\"image\": \"$image_cropper.artifacts[0].path\"}],\n    [\"检测评估工具\", {\"image\": \"$image_cropper.artifacts[0].path\", \"detection_results\": \"$船只检测工具.output\"}],\n    [\"船只运动状态识别工具\", {\"image\": \"$image_cropper.artifacts[0].path\", \"targets\": \"$检测评估工具.output\"}],\n    [\"情报生成工具\", {\"inputs\": \"$text_context\", \"prompt\": \"侦察西南角港口附近船只动向\"}]\n  ]\n}\n```",
   "payload": {
     "c": [
       [
@@ -15,23 +15,20 @@
       [
         "轻量图像理解工具",
         {
-          "image": "$input",
-          "prompt": "请快速判断图像西南角是否存在港口或水域特征"
+          "image": "$input"
         }
       ],
       [
         "轻量港口检测工具",
         {
-          "image": "$input",
-          "region": "southwest"
+          "image": "$input"
         }
       ],
       [
         "图像切割工具",
         {
           "image": "$input",
-          "region": "southwest",
-          "output_key": "image_cropper"
+          "region": "southwest"
         }
       ],
       [
@@ -51,7 +48,7 @@
         "船只运动状态识别工具",
         {
           "image": "$image_cropper.artifacts[0].path",
-          "target_masks": "$检测评估工具.valid_masks"
+          "targets": "$检测评估工具.output"
         }
       ],
       [
@@ -155,14 +152,14 @@
       "ok": true,
       "type": "detections",
       "error": null,
-      "text": "检测到8个港口目标。最高置信度0.6503。",
+      "text": "检测到7个港口目标。最高置信度0.6501。",
       "artifact_paths": [
         "outputs/vis/light_harbor_detector_0010.jpg"
       ],
       "artifact_paths_exist": [
         true
       ],
-      "detections": 8,
+      "detections": 7,
       "segments": 0,
       "ships": 0,
       "wakes": 0
@@ -172,9 +169,9 @@
       "ok": true,
       "type": "image",
       "error": null,
-      "text": "已按southwest裁剪固定1024x1024局部图，源图区域[0, 1136, 1024, 2160]，输出outputs/crops/0010_crop_5cdbe731d9.jpg。",
+      "text": "已按southwest裁剪固定1024x1024局部图，源图区域[0, 1136, 1024, 2160]，输出outputs/crops/0010_crop_42701b34f2.jpg。",
       "artifact_paths": [
-        "outputs/crops/0010_crop_5cdbe731d9.jpg"
+        "outputs/crops/0010_crop_42701b34f2.jpg"
       ],
       "artifact_paths_exist": [
         true
@@ -191,7 +188,7 @@
       "error": null,
       "text": "完成船只目标检测与分割，得到7个船只候选区域。",
       "artifact_paths": [
-        "outputs/vis/ship_detector_0010_crop_5cdbe731d9.jpg"
+        "outputs/vis/ship_detector_0010_crop_42701b34f2.jpg"
       ],
       "artifact_paths_exist": [
         true
@@ -208,7 +205,7 @@
       "error": null,
       "text": "检测评估完成：继承船只检测候选7个，仅额外使用SAM3复核island掩码；剔除落入island内的异常船只2个，保留可信水面船只5个。",
       "artifact_paths": [
-        "outputs/vis/detection_evaluation_0010_crop_5cdbe731d9.jpg"
+        "outputs/vis/detection_evaluation_0010_crop_42701b34f2.jpg"
       ],
       "artifact_paths_exist": [
         true
@@ -225,7 +222,7 @@
       "error": null,
       "text": "检测到3个疑似船只尾迹区域，可结合船体位置判断航向。",
       "artifact_paths": [
-        "outputs/vis/ship_motion_state_0010_crop_5cdbe731d9.jpg"
+        "outputs/vis/ship_motion_state_0010_crop_42701b34f2.jpg"
       ],
       "artifact_paths_exist": [
         true
@@ -251,6 +248,6 @@
   ],
   "visual_errors": [],
   "final_text": "**情报通报：西南角港口附近船只动向**\n\n**一、交叉验证结果**\n基于检测评估工具的岛屿复核结果，已剔除 **2 个**落入island内的异常船只候选，去重后确认该区域有 **3 艘**可信水面船只。ship_motion_state 检出 **3 个**船只尾迹区域；经与可信水面船只区域一对一空间匹配，其中 **3 艘船**与尾迹匹配，判定为正在运动。\n\n**二、态势判断**\n该区域共有 **3 艘**可信船只，其中 **3 艘在运动**。0 艘未匹配到明显尾迹，暂按无显著运动迹象处理。\n\n**三、关注建议**\n建议重点跟踪已匹配尾迹的运动船只，持续观察其航向变化及是否接近港口水域。",
-  "elapsed_seconds": 76.674,
+  "elapsed_seconds": 17.106,
   "ok": true
 }
